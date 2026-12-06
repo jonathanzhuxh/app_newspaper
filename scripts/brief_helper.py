@@ -28,6 +28,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -211,7 +212,7 @@ def fetch_fx() -> dict[str, str]:
     }
 
 
-def clean_summary_text(raw: str, max_len: int = 260) -> str:
+def clean_summary_text(raw: str, max_len: int = 200) -> str:
     if not raw:
         return ""
     text = html.unescape(raw)
@@ -225,21 +226,70 @@ def clean_summary_text(raw: str, max_len: int = 260) -> str:
     return text
 
 
-def format_feed_line(title: str, pub: str, summary: str, link: str) -> str:
-    line = f"{title} ({pub})" if pub else title
-    if summary and summary.lower() != title.lower():
+def parse_entry_datetime(pub: str) -> datetime | None:
+    cand = (pub or "").strip()
+    if not cand:
+        return None
+    try:
+        dt = parsedate_to_datetime(cand)
+        if dt is not None:
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except (TypeError, ValueError, IndexError):
+        pass
+    iso = cand[:-1] + "+00:00" if cand.endswith("Z") else cand
+    try:
+        dt = datetime.fromisoformat(iso)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _is_redundant_summary(title: str, summary: str) -> bool:
+    if not summary:
+        return True
+    t_norm = " ".join(title.split()).lower()
+    s_norm = " ".join(summary.split()).lower()
+    if s_norm == t_norm:
+        return True
+    t_base = re.sub(r"\s+[-|]\s+[^-|]+$", "", t_norm).strip()
+    if len(t_norm) >= 25 and s_norm.startswith(t_norm[:25]) and len(s_norm) <= len(t_norm) + 50:
+        return True
+    if len(t_base) >= 25 and s_norm.startswith(t_base[:25]) and len(s_norm) <= len(t_base) + 50:
+        return True
+    if t_base and t_base != t_norm and s_norm.startswith(t_base) and len(s_norm) <= len(t_base) + 45:
+        return True
+    return False
+
+
+def format_feed_line(title: str, pub: str, summary: str, link: str, source_name: str = "") -> str:
+    display_title = title
+    if source_name:
+        src_clean = " ".join(source_name.split())
+        if src_clean and not display_title.lower().endswith(src_clean.lower()):
+            display_title = f"{display_title} [{src_clean}]"
+    line = f"{display_title} ({pub})" if pub else display_title
+    if not _is_redundant_summary(title, summary):
         line = f"{line} — {summary}"
     return f"{line} | {link}"
 
 
-def parse_feed_entries(xml_text: str, limit: int = 5) -> list[str]:
-    """Parse RSS 2.0, Atom 1.0, or RSS 1.0 (RDF) into 'title (date) — summary | link' lines."""
+def _parse_feed_with_stats(
+    xml_text: str,
+    limit: int = 5,
+    max_age_hours: int | None = None,
+    filter_keywords: list[str] | None = None,
+    now_utc: datetime | None = None,
+) -> tuple[list[str], int]:
+    """Parse RSS 2.0, Atom 1.0, or RSS 1.0 (RDF) with optional age and keyword filtering."""
     root = ET.fromstring(xml_text)
-    items: list[str] = []
+    ref_now = now_utc or datetime.now(timezone.utc)
+    max_delta = timedelta(hours=max_age_hours) if max_age_hours is not None and max_age_hours > 0 else None
+    kw_lower = [k.strip().lower() for k in (filter_keywords or []) if k and k.strip()]
 
+    candidates: list[tuple[str, str, str, str, str]] = []
     rss2 = root.findall(".//item")
     if rss2:
-        for it in rss2[:limit]:
+        for it in rss2:
             title = " ".join((it.findtext("title") or "").split())
             link = (it.findtext("link") or "").strip()
             pub = (it.findtext("pubDate") or it.findtext("dc:date", namespaces=XML_NS) or "").strip()
@@ -248,72 +298,113 @@ def parse_feed_entries(xml_text: str, limit: int = 5) -> list[str]:
                 or it.findtext("content:encoded", namespaces=XML_NS)
                 or ""
             )
-            summary = clean_summary_text(raw_desc)
-            if title and link:
-                items.append(format_feed_line(title, pub, summary, link))
-        return items
+            source_name = (it.findtext("source") or "").strip()
+            candidates.append((title, pub, raw_desc, link, source_name))
+    else:
+        entries = root.findall(".//atom:entry", XML_NS)
+        if entries:
+            for ent in entries:
+                title = " ".join((ent.findtext("atom:title", namespaces=XML_NS) or "").split())
+                link = ""
+                for lk in ent.findall("atom:link", XML_NS):
+                    href = (lk.attrib.get("href") or "").strip()
+                    if not href:
+                        continue
+                    if lk.attrib.get("rel", "alternate") == "alternate":
+                        link = href
+                        break
+                    if not link:
+                        link = href
+                pub = (
+                    ent.findtext("atom:published", namespaces=XML_NS)
+                    or ent.findtext("atom:updated", namespaces=XML_NS)
+                    or ""
+                ).strip()
+                raw_desc = (
+                    ent.findtext("atom:summary", namespaces=XML_NS)
+                    or ent.findtext("atom:content", namespaces=XML_NS)
+                    or ent.findtext("media:group/media:description", namespaces=XML_NS)
+                    or ""
+                )
+                candidates.append((title, pub, raw_desc, link, ""))
+        else:
+            rdf_items = root.findall(".//rss1:item", XML_NS)
+            for it in rdf_items:
+                title = " ".join((it.findtext("rss1:title", namespaces=XML_NS) or "").split())
+                link = (it.findtext("rss1:link", namespaces=XML_NS) or "").strip()
+                pub = (it.findtext("dc:date", namespaces=XML_NS) or "").strip()
+                raw_desc = (
+                    it.findtext("rss1:description", namespaces=XML_NS)
+                    or it.findtext("dc:description", namespaces=XML_NS)
+                    or ""
+                )
+                candidates.append((title, pub, raw_desc, link, ""))
 
-    entries = root.findall(".//atom:entry", XML_NS)
-    if entries:
-        for ent in entries[:limit]:
-            title = " ".join((ent.findtext("atom:title", namespaces=XML_NS) or "").split())
-            link = ""
-            for lk in ent.findall("atom:link", XML_NS):
-                href = (lk.attrib.get("href") or "").strip()
-                if not href:
-                    continue
-                if lk.attrib.get("rel", "alternate") == "alternate":
-                    link = href
-                    break
-                if not link:
-                    link = href
-            pub = (
-                ent.findtext("atom:published", namespaces=XML_NS)
-                or ent.findtext("atom:updated", namespaces=XML_NS)
-                or ""
-            ).strip()
-            raw_desc = (
-                ent.findtext("atom:summary", namespaces=XML_NS)
-                or ent.findtext("atom:content", namespaces=XML_NS)
-                or ent.findtext("media:group/media:description", namespaces=XML_NS)
-                or ""
-            )
-            summary = clean_summary_text(raw_desc)
-            if title and link:
-                items.append(format_feed_line(title, pub, summary, link))
-        return items
+    items: list[str] = []
+    raw_count = 0
+    for title, pub, raw_desc, link, source_name in candidates:
+        if not (title and link):
+            continue
+        raw_count += 1
+        if max_delta is not None:
+            dt = parse_entry_datetime(pub)
+            if dt is not None and (ref_now - dt) > max_delta:
+                continue
+        summary = clean_summary_text(raw_desc)
+        if kw_lower:
+            hay = f"{title} {summary}".lower()
+            if not any(kw in hay for kw in kw_lower):
+                continue
+        items.append(format_feed_line(title, pub, summary, link, source_name=source_name))
+        if len(items) >= limit:
+            break
+    return items, raw_count
 
-    rdf_items = root.findall(".//rss1:item", XML_NS)
-    if rdf_items:
-        for it in rdf_items[:limit]:
-            title = " ".join((it.findtext("rss1:title", namespaces=XML_NS) or "").split())
-            link = (it.findtext("rss1:link", namespaces=XML_NS) or "").strip()
-            pub = (it.findtext("dc:date", namespaces=XML_NS) or "").strip()
-            raw_desc = (
-                it.findtext("rss1:description", namespaces=XML_NS)
-                or it.findtext("dc:description", namespaces=XML_NS)
-                or ""
-            )
-            summary = clean_summary_text(raw_desc)
-            if title and link:
-                items.append(format_feed_line(title, pub, summary, link))
-        return items
 
+def parse_feed_entries(
+    xml_text: str,
+    limit: int = 5,
+    max_age_hours: int | None = None,
+    filter_keywords: list[str] | None = None,
+) -> list[str]:
+    """Parse RSS 2.0, Atom 1.0, or RSS 1.0 (RDF) into 'title (date) — summary | link' lines."""
+    items, _ = _parse_feed_with_stats(
+        xml_text,
+        limit=limit,
+        max_age_hours=max_age_hours,
+        filter_keywords=filter_keywords,
+    )
     return items
 
 
-def fetch_single_xml_feed(spec: tuple[str, str, int, str | None]) -> tuple[str, list[str], str | None]:
-    key, url, limit, fallback = spec
+def fetch_single_xml_feed(
+    spec: tuple[str, str, int, str | None] | tuple[str, str, int, str | None, int | None, list[str] | None],
+) -> tuple[str, list[str], str | None]:
+    if len(spec) == 4:
+        key, url, limit, fallback = spec
+        max_age_hours, filter_keywords = None, None
+    else:
+        key, url, limit, fallback, max_age_hours, filter_keywords = spec
     try:
-        entries = parse_feed_entries(http_get_text(url, timeout=12), limit=limit)
-        if entries:
+        entries, raw_count = _parse_feed_with_stats(
+            http_get_text(url, timeout=12),
+            limit=limit,
+            max_age_hours=max_age_hours,
+            filter_keywords=filter_keywords,
+        )
+        if raw_count > 0:
             return key, entries, None
         raise ValueError("empty feed")
     except Exception as exc:
         if fallback:
             try:
-                entries = parse_feed_entries(http_get_text(fallback, timeout=12), limit=limit)
-                if entries:
+                entries, raw_count = _parse_feed_with_stats(
+                    http_get_text(fallback, timeout=12),
+                    limit=limit,
+                    max_age_hours=max_age_hours,
+                    filter_keywords=filter_keywords,
+                )
+                if raw_count > 0:
                     return key, entries, f"used fallback ({fallback}) after primary error: {exc}"
             except Exception as fb_exc:
                 return key, [], f"primary failed ({exc}); fallback failed ({fb_exc})"
@@ -479,6 +570,33 @@ def fetch_espn_warriors(team_url: str) -> tuple[str, list[str], str | None]:
                             out.append("Injuries GSW: " + "; ".join(inj_list))
                 except Exception as exc:
                     print(f"[warn] gsw_espn_summary boxscore: {exc}", file=sys.stderr)
+        try:
+            news_data: dict = {}
+            for news_url in (
+                "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/news?team=9&limit=5",
+                "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/news?team=9&limit=5",
+            ):
+                try:
+                    cand = http_get_json(news_url, timeout=12)
+                    if isinstance(cand, dict) and cand.get("articles") is not None:
+                        news_data = cand
+                        break
+                except Exception:
+                    continue
+            for art in (news_data.get("articles") or [])[:5]:
+                hl = clean_summary_text(art.get("headline") or "", 140)
+                pub = str(art.get("published") or "").strip()
+                desc = clean_summary_text(art.get("description") or "", 180)
+                web_href = (((art.get("links") or {}).get("web") or {}).get("href") or "").strip()
+                if hl:
+                    line = f"News GSW: {hl}" + (f" ({pub})" if pub else "")
+                    if desc and desc.lower() != hl.lower():
+                        line += f" — {desc}"
+                    if web_href:
+                        line += f" | {web_href}"
+                    out.append(line)
+        except Exception as exc:
+            print(f"[warn] gsw_espn_summary news: {exc}", file=sys.stderr)
         if upcoming:
             out.append(upcoming[0])
         return "gsw_espn_summary", out, None
@@ -491,9 +609,13 @@ def fetch_sources_from_registry(
 ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, list[dict]]]:
     """Fetch all enabled RSS/API entries from sources.json and collect enabled manual sources."""
     reg = load_sources_registry(sources_path)
+    section_parts = {
+        str(sec.get("id") or "").strip(): str(sec.get("part") or "general").strip()
+        for sec in reg.get("sections", [])
+    }
     sources = reg.get("sources", [])
 
-    xml_specs: list[tuple[str, str, int, str | None]] = []
+    xml_specs: list[tuple[str, str, int, str | None, int | None, list[str] | None]] = []
     api_entries: list[dict] = []
     manual_by_section: dict[str, list[dict]] = {}
 
@@ -505,14 +627,20 @@ def fetch_sources_from_registry(
         url = str(src.get("url") or "").strip()
         if not sid or not url:
             continue
+        sec = str(src.get("section") or "other")
         if kind == "rss":
             limit = min(30, max(1, int(src.get("limit") or 5)))
             fb = str(src.get("fallback_url") or "").strip() or None
-            xml_specs.append((sid, url, limit, fb))
+            default_hours = 168 if section_parts.get(sec) == "special" else 48
+            raw_age = src.get("max_age_hours")
+            max_age_hours = int(raw_age) if raw_age is not None else default_hours
+            filter_keywords = [
+                str(k).strip() for k in (src.get("filter_keywords") or []) if str(k).strip()
+            ] or None
+            xml_specs.append((sid, url, limit, fb, max_age_hours, filter_keywords))
         elif kind == "api":
             api_entries.append(src)
         else:
-            sec = str(src.get("section") or "other")
             manual_by_section.setdefault(sec, []).append(
                 {
                     "name": src.get("name", sid),
@@ -526,7 +654,7 @@ def fetch_sources_from_registry(
     hints: dict[str, list[str]] = {}
     errors: dict[str, str] = {}
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         futures: list[concurrent.futures.Future] = [
             pool.submit(fetch_single_xml_feed, spec) for spec in xml_specs
         ]

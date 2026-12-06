@@ -22,7 +22,33 @@ from pathlib import Path
 
 from brief_helper import REPO_ROOT, SECTION_LIST_KEYS, load_sources_registry, render_edition_html
 
-DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash"]
+DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+MODEL_PRICING_USD_PER_1M = {
+    "gemini-4-hydrogen": {"input": 1.50, "cached": 0.075, "output": 7.50},
+    "gemini-3.8-flash": {"input": 0.75, "cached": 0.075, "output": 3.75},
+    "gemini-3.6-flash": {"input": 0.75, "cached": 0.075, "output": 3.75},
+    "gemini-3.5-flash-lite": {"input": 0.30, "cached": 0.03, "output": 2.50},
+}
+USD_TO_SGD = 1.35
+
+SG_SPECIAL_KEYWORDS = (
+    "punggol", "mrt", "lrt", "cross island", "jurong region", "thomson-east coast",
+    "tuas port", "long island", "north-south corridor", "paya lebar", "plab",
+    "southern waterfront", "digital district", "pdd", "hdb", "lta", "ura", "mpa",
+    "jtc", "nparks", "saf", "mindef", "rsaf", "rsn", "bto", "rail",
+    "榜鹅", "大士港", "长岛", "武装部队", "国防部", "组屋", "地铁",
+)
+SPACEX_KEYWORDS = (
+    "spacex", "starship", "super heavy", "starbase", "falcon 9", "falcon heavy",
+    "dragon", "starlink", "raptor", "boca chica", "crew-", "crs-",
+)
+NON_SPACEX_SPACE_KEYWORDS = (
+    "nasa", "artemis", "sls", "orion", "esa", "ariane", "vega", "jaxa", "h3", "htv",
+    "isro", "blue origin", "new glenn", "new shepard", "ula", "vulcan", "atlas v",
+    "rocket lab", "electron", "neutron", "firefly", "relativity", "boeing", "starliner",
+    "roscosmos", "soyuz", "progress", "cnsa", "long march", "tiangong", "shenzhou",
+)
 
 PART_II_LIST_KEYS = [
     "PUNGGOL_ITEMS",
@@ -68,7 +94,7 @@ PART_II_SYSTEM_PROMPT = f"""你是资深中文专题新闻主编，负责生成�
 1. `PUNGGOL_ITEMS`（S1 榜鹅本地新闻）：Punggol GRC 议员（颜金勇、孙雪玲、普杰立、杨涴凌）、Punggol Town Council、One Punggol、SAFRA Punggol 及 Punggol 民生设施与交通动态。
 2. `SPECIAL_TOPICS_ITEMS`（S2 新加坡重大工程建设）：MRT/LRT（含 CRL/Punggol Extension/JRL/TEL 等）、大士港、NSC、PLAB 迁移、长岛计划、南部濒水区、JTC Punggol Digital District (PDD)、HDB/LTA/URA/MPA/NParks 重大规划进展。
 3. `SAF_ITEMS`（S3 新加坡军队动态）：MINDEF 与 SAF 演习、装备采购/列装、国防政策与双边防务合作。
-4. `SPACEX_ITEMS`（S4 SpaceX 动态）：Starship/Super Heavy 测试与 Starbase 产线进展、近期已完成与即将进行的猎鹰 9 号/重型发射与回收、龙飞船与 ISS 任务、Starlink 进展、官方与现场追踪者（NASASpaceflight、LabPadre、CSI Starbase、RGV Aerial、spaceOFFSHORE 等）一线线索。
+4. `SPACEX_ITEMS`（S4 SpaceX 动态）：Starship/Super Heavy 测试与 Starbase 产线进展、近期已完成与即将进行的猎鹰 9 号/重型发射与回收、龙飞船与 ISS 任务、Starlink 进展，充分提炼 `<public_source_data>` 中的 NASASpaceflight（文章与 YouTube）、Launch Library 2、Spaceflight Now、Teslarati、NASA ISS Blog、LabPadre、CSI Starbase、Everyday Astronaut、Ars Technica Space 等一手信息。
 5. `GSW_ITEMS`（S5 金州勇士）：最新比赛结果与赛季战绩、下场赛程时间（注明 SGT/PT 对应日期）、比赛关键节次走势、技战术复盘、轮换与伤病报告。
    - **重要表格要求**：只要 `<public_source_data>` 中包含最近一场比赛的 `BoxScore GSW:` 球员数据（或搜索获取到核实技术统计），就必须填写 `GSW_BOXSCORE_TITLE`（例如 `"GSW 112-104 MIA · 12月5日"`）、`GSW_BOXSCORE_ROWS` 与 `GSW_BOXSCORE_CAPTION`！
    - `GSW_BOXSCORE_ROWS` 每行严格使用 9 列：`<tr><td><strong>球员名</strong></td><td class="num">MIN</td><td class="num">PTS</td><td class="num">REB</td><td class="num">AST</td><td class="num">FG</td><td class="num">3PT</td><td class="num">+/-</td><td class="note">场上表现简评</td></tr>`（可用 `<tr class="totals">...</tr>` 作全队合计行）。只有确实找不到近期比赛数据时才留空 `""`。
@@ -76,8 +102,8 @@ PART_II_SYSTEM_PROMPT = f"""你是资深中文专题新闻主编，负责生成�
    - 如当期有实质渠道/单品/营收/消费者风评汇总，填写 `HLT_TABLE_ROWS`（3 列：`<tr><td>渠道/单品</td><td class="num">关键数据/评价</td><td class="note">动态与风评摘要</td></tr>`）与 `HLT_TABLE_CAPTION`；无实质数据时留空 `""`。
 
 检索与深度写作指令：
-- 当启用 Google Search Grounding 时，请主动检索 `manual_sources` 列出的官方页面与社媒账号近期公开更新（如 Punggol 议员/市镇会/One Punggol、LTA/HDB/JTC PDD、MINDEF/SAF、SpaceX/NSF/LabPadre/CSI Starbase、勇士赛后复盘与伤病报告、小嶋阳菜/Her lip to/yutori IR 与消费风评），并用核实到的最新公开进展补充 RSS 摘要。
-- 对更新频率较低的专题（榜鹅、新加坡重大工程、SAF、小嶋阳菜），若严格 12 小时窗口内无突发消息，可补充过去 48–72 小时内的重要官方公告或实质进展，并在条目中写明具体发生日期。
+- 若输入中包含 `<public_source_data>` 内的 `manual_sources`（说明已启用 Google Search Grounding），请主动检索相关官方页面与社媒账号近期公开更新并补充 RSS 摘要；若未附带 `manual_sources`（已关闭外部搜索，仅基于高覆盖定点 RSS/Atom/API 数据），请完全立足 `<public_source_data>` 深挖写透，绝不编造未经核实的链接或事实。
+- 对更新频率较低的专题（榜鹅、新加坡重大工程、SAF、小嶋阳菜），若严格 12 小时窗口内无突发消息，可提炼过去几天内的重要官方公告或实质进展，并在条目中写明具体发生日期。
 - 本阶段输出 JSON 字段必须包含：{", ".join(PART_II_LIST_KEYS)}、GSW_BOXSCORE_TITLE、GSW_BOXSCORE_ROWS、GSW_BOXSCORE_CAPTION、HLT_TABLE_ROWS、HLT_TABLE_CAPTION、SOURCES_ITEMS。
 
 {COMMON_HTML_RULES}"""
@@ -88,19 +114,40 @@ PART_I_SYSTEM_PROMPT = f"""你是资深中文国际与科技新闻主编，负�
 1. `WEATHER_NOTE`（可选字符串）：仅当天气/PM2.5/PSI 有特殊降雨、强风或烟霾提醒时填写简短提醒，否则 `""`。
 2. `LOCAL_NEWS_ITEMS`（02 国内新闻）：新加坡政治、经济、政策、民生社会与食品安全新闻；排除娱乐、体育新闻。
 3. `WORLD_NEWS_ITEMS`（03 国际新闻）：北美、欧洲、日本、韩国、台湾重要时事政经新闻（SGD 汇率已由系统内嵌在本栏顶部，无需重复报汇率数字）。
-4. `TECH_NEWS_ITEMS`（04 科技新闻）：聚焦 Google/Gemini、Apple、Microsoft、OpenAI、Anthropic/Claude、xAI/Grok 产品发布、模型进展与重大行业动态。
+4. `TECH_NEWS_ITEMS`（04 科技新闻）：聚焦 Google/Gemini/Antigravity、Apple、Microsoft、OpenAI、Anthropic/Claude、xAI/Grok/Grok Bot 产品发布、模型进展与重大行业动态。
 5. `MILITARY_NEWS_ITEMS`（05 军事新闻）：北美、欧洲/北约、俄乌、日韩、澳新与印太最新装备列装、军购合同、测试与军队编制动态（不写战线每日交火流水账）。
-6. `GLOBAL_SPACE_ITEMS`（06 全球航天新闻）：NASA、ESA、JAXA、JPL 及全球各国与商业航天进展。
+6. `GLOBAL_SPACE_ITEMS`（06 全球航天新闻）：NASA、ESA、JAXA、JPL、NASASpaceflight、Spaceflight Now 及全球各国与商业航天进展（排除 SpaceX）。
 
 严格去重（专题优先、常规排除）：
 - `<already_covered_in_special_trackers>` 列出了第二部分专题已报道的选题。
 - 凡涉及榜鹅本地、新加坡重大基建工程（MRT/LRT/大士港/NSC/PLAB/长岛/PDD）的内容，绝不放入 `LOCAL_NEWS_ITEMS`。
 - 凡涉及新加坡国防部/SAF 的内容，绝不放入 `MILITARY_NEWS_ITEMS`。
 - 凡涉及 SpaceX / Starlink / Starship / Falcon / Dragon 的内容，绝不放入 `GLOBAL_SPACE_ITEMS`。
-- 当启用 Google Search Grounding 时，请结合 `manual_sources` 检查联合早报新加坡、Mothership、Anthropic/Claude、xAI/Grok 的最新公开进展。
+- 若输入附带 `manual_sources`（说明已启用 Google Search Grounding），可结合核对相关官网；否则完全基于 `<public_source_data>` 中已抓取的定点 RSS/Atom 写实、写准。
 - 本阶段输出 JSON 字段必须包含：WEATHER_NOTE、{", ".join(PART_I_LIST_KEYS)}、SOURCES_ITEMS。
 
 {COMMON_HTML_RULES}"""
+
+
+def estimate_usage_cost_usd(model: str, usage: dict) -> float:
+    rates = None
+    for prefix, cfg in sorted(MODEL_PRICING_USD_PER_1M.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if model.startswith(prefix):
+            rates = cfg
+            break
+    if not rates:
+        return 0.0
+    prompt = int(usage.get("promptTokenCount") or 0)
+    cached = int(usage.get("cachedContentTokenCount") or 0)
+    tool_prompt = int(usage.get("toolUsePromptTokenCount") or 0)
+    out = int(usage.get("candidatesTokenCount") or 0)
+    thought = int(usage.get("thoughtsTokenCount") or 0)
+    uncached_in = max(0, prompt - cached) + tool_prompt
+    return (
+        uncached_in * rates["input"]
+        + cached * rates["cached"]
+        + (out + thought) * rates["output"]
+    ) / 1_000_000.0
 
 
 def host_of(url: str) -> str:
@@ -117,16 +164,20 @@ def call_gemini(
     user_content: str,
     enable_search: bool,
     timeout: int = 240,
-) -> tuple[str, set[str], set[str]]:
+) -> tuple[str, set[str], set[str], dict]:
     if not re.fullmatch(r"gemini-[a-z0-9.-]+", model):
         raise ValueError("Invalid Gemini model identifier")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     gen_config: dict = {
-        "temperature": 0.25,
         "maxOutputTokens": 32768,
     }
     if model.startswith("gemini-4"):
         gen_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
+    elif model.startswith(("gemini-3.8", "gemini-3.6")):
+        gen_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
+        gen_config["temperature"] = 0.25
+    else:
+        gen_config["temperature"] = 0.25
 
     body: dict = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -155,13 +206,20 @@ def call_gemini(
         raise RuntimeError("Empty Gemini response")
     candidate = candidates[0]
     finish_reason = candidate.get("finishReason")
+    usage = data.get("usageMetadata") or {}
     if finish_reason != "STOP":
-        raise RuntimeError(f"Gemini did not finish (finishReason={finish_reason})")
+        raise RuntimeError(
+            f"Gemini did not finish (finishReason={finish_reason}, "
+            f"in={int(usage.get('promptTokenCount') or 0)}, "
+            f"out={int(usage.get('candidatesTokenCount') or 0)}, "
+            f"thought={int(usage.get('thoughtsTokenCount') or 0)})"
+        )
     parts = (candidate.get("content") or {}).get("parts") or []
     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
     if not text:
         raise RuntimeError("No text in Gemini response")
-    chunks = (candidate.get("groundingMetadata") or {}).get("groundingChunks") or []
+    grounding = candidate.get("groundingMetadata") or {}
+    chunks = grounding.get("groundingChunks") or []
     grounded_urls: set[str] = set()
     grounded_domains: set[str] = set()
     for chunk in chunks:
@@ -177,7 +235,19 @@ def call_gemini(
             cand = title.strip().lower()
             if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", cand):
                 grounded_domains.add(cand)
-    return text, grounded_urls, grounded_domains
+    web_queries = grounding.get("webSearchQueries") or []
+    call_stats = {
+        "model": model,
+        "search": enable_search,
+        "prompt": int(usage.get("promptTokenCount") or 0),
+        "cached": int(usage.get("cachedContentTokenCount") or 0),
+        "tool_prompt": int(usage.get("toolUsePromptTokenCount") or 0),
+        "out": int(usage.get("candidatesTokenCount") or 0),
+        "thought": int(usage.get("thoughtsTokenCount") or 0),
+        "queries": len(web_queries) if isinstance(web_queries, list) else 0,
+        "usd": estimate_usage_cost_usd(model, usage),
+    }
+    return text, grounded_urls, grounded_domains, call_stats
 
 
 def extract_json_object(raw: str) -> dict:
@@ -304,7 +374,56 @@ def checked_payload(
     return safe
 
 
-def build_part_inputs(base_data: dict, registry: dict) -> tuple[dict, dict, set[str]]:
+def _matches_keywords(text: str, keywords: tuple[str, ...]) -> bool:
+    low = text.lower()
+    return any(kw in low for kw in keywords)
+
+
+def _is_non_spacex_space_entry(entry: str) -> bool:
+    return (not _matches_keywords(entry, SPACEX_KEYWORDS)) or _matches_keywords(entry, NON_SPACEX_SPACE_KEYWORDS)
+
+
+def dedup_hint_map(hint_map: dict[str, list[str]]) -> dict[str, list[str]]:
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
+    cleaned: dict[str, list[str]] = {}
+    for key, items in hint_map.items():
+        if not isinstance(items, list):
+            continue
+        kept: list[str] = []
+        for item in items:
+            if not isinstance(item, str):
+                continue
+            line = item.strip()
+            if not line:
+                continue
+            url_m = URL_PATTERN.search(line)
+            url_norm = url_m.group(0).rstrip(".,;)").lower() if url_m else ""
+            head = line.split(" | http", 1)[0]
+            head = head.split(" — ", 1)[0]
+            head = re.sub(
+                r"\s+\((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{4}-|\d{1,2}\s+\w+\s+20\d\d)[^)]*\)$",
+                "",
+                head,
+            ).strip()
+            head = re.sub(r"\s+\[[^\]]+\]$", "", head).strip()
+            head = re.sub(r"\s+-\s+[^-]+$", "", head).strip()
+            title_norm = re.sub(r"[^a-z0-9\u4e00-\u9fff\u3040-\u30ff]+", " ", head.lower()).strip()
+            if url_norm and url_norm in seen_urls:
+                continue
+            if len(title_norm) >= 12 and title_norm in seen_titles:
+                continue
+            if url_norm:
+                seen_urls.add(url_norm)
+            if len(title_norm) >= 12:
+                seen_titles.add(title_norm)
+            kept.append(line)
+        if kept:
+            cleaned[key] = kept
+    return cleaned
+
+
+def build_part_inputs(base_data: dict, registry: dict, include_manual: bool = True) -> tuple[dict, dict, set[str]]:
     section_parts = {
         str(sec.get("id")): str(sec.get("part") or "general")
         for sec in registry.get("sections", [])
@@ -329,35 +448,49 @@ def build_part_inputs(base_data: dict, registry: dict) -> tuple[dict, dict, set[
     hints = base_data.get("rss_hints", {})
     manual = base_data.get("manual_sources", {})
 
-    special_hints = {
-        k: v for k, v in hints.items()
-        if hint_parts.get(k) == "special" or k in ("cna_singapore", "st_singapore", "cna_business")
-    }
-    general_hints = {
-        k: v for k, v in hints.items()
-        if hint_parts.get(k, "general") == "general"
-    }
+    sg_cross_keys = ("cna_singapore", "st_singapore", "cna_business", "mothership_sg", "gnews_zaobao_sg")
+    space_to_special_keys = ("spaceflightnow_rss", "spacenews", "marcus_house_youtube")
+    space_to_general_keys = ("nsf_spacex", "nsf_youtube", "ars_space", "nasa_iss_blog", "upcoming_launches")
 
-    special_manual = {
-        sec: items for sec, items in manual.items()
-        if section_parts.get(sec) == "special"
-    }
-    general_manual = {
-        sec: items for sec, items in manual.items()
-        if section_parts.get(sec, "general") == "general"
-    }
+    raw_special_hints: dict[str, list[str]] = {}
+    for k, v in hints.items():
+        if not v:
+            continue
+        if hint_parts.get(k) == "special":
+            raw_special_hints[k] = v
+        elif k in sg_cross_keys:
+            matched = [e for e in v if isinstance(e, str) and _matches_keywords(e, SG_SPECIAL_KEYWORDS)]
+            if matched:
+                raw_special_hints[k] = matched
+        elif k in space_to_special_keys:
+            matched = [e for e in v if isinstance(e, str) and _matches_keywords(e, SPACEX_KEYWORDS)]
+            if matched:
+                raw_special_hints[k] = matched
+
+    raw_general_hints: dict[str, list[str]] = {}
+    for k, v in hints.items():
+        if not v:
+            continue
+        if k in space_to_special_keys or k in space_to_general_keys:
+            matched = [e for e in v if isinstance(e, str) and _is_non_spacex_space_entry(e)]
+            if matched:
+                raw_general_hints[k] = matched
+        elif hint_parts.get(k, "general") == "general":
+            raw_general_hints[k] = v
+
+    special_hints = dedup_hint_map(raw_special_hints)
+    general_hints = dedup_hint_map(raw_general_hints)
 
     common_dates = {
         k: base_data[k]
         for k in ("edition", "RUN_DATE", "RUN_TIME", "GENERATED_TIME")
         if k in base_data
     }
-    special_data = {
+    special_data: dict = {
         **common_dates,
         "rss_hints": special_hints,
-        "manual_sources": special_manual,
     }
-    general_data = {
+    general_data: dict = {
         **common_dates,
         **{
             k: base_data[k]
@@ -368,8 +501,16 @@ def build_part_inputs(base_data: dict, registry: dict) -> tuple[dict, dict, set[
             if k in base_data
         },
         "rss_hints": general_hints,
-        "manual_sources": general_manual,
     }
+    if include_manual:
+        special_data["manual_sources"] = {
+            sec: items for sec, items in manual.items()
+            if section_parts.get(sec) == "special"
+        }
+        general_data["manual_sources"] = {
+            sec: items for sec, items in manual.items()
+            if section_parts.get(sec, "general") == "general"
+        }
     return special_data, general_data, registry_domains
 
 
@@ -409,7 +550,7 @@ def run_part(
     extra_keys: set[str],
     allowed_urls: set[str],
     registry_domains: set[str],
-) -> dict[str, str]:
+) -> tuple[dict[str, str], dict]:
     attempts = (
         [(m, True) for m in models] + [(m, False) for m in models]
         if enable_search
@@ -417,7 +558,7 @@ def run_part(
     )
     for model, use_search in attempts:
         try:
-            raw, grounded_urls, grounded_domains = call_gemini(
+            raw, grounded_urls, grounded_domains, stats = call_gemini(
                 api_key,
                 model,
                 system_prompt,
@@ -433,8 +574,14 @@ def run_part(
                 allowed_urls | grounded_urls,
                 allowed_domains=allowed_domains,
             )
-            print(f"[{part_name}] succeeded (model={model}, search={use_search}).")
-            return payload
+            sgd = stats["usd"] * USD_TO_SGD
+            print(
+                f"[{part_name}] succeeded (model={model}, search={use_search}, "
+                f"in={stats['prompt']}, cached={stats['cached']}, out={stats['out']}, "
+                f"thought={stats['thought']}, queries={stats['queries']}, "
+                f"est=${stats['usd']:.4f} USD / S${sgd:.4f})."
+            )
+            return payload, stats
         except urllib.error.HTTPError as exc:
             print(
                 f"[{part_name}] attempt failed (model={model}, search={use_search}, HTTP {exc.code}).",
@@ -480,15 +627,20 @@ def main() -> int:
     )
     base_data = json.loads(base_proc.stdout)
     hints = base_data.get("rss_hints", {})
+    rss_errors = base_data.get("rss_errors") or {}
     usable = sum(bool(entries) for entries in hints.values())
-    print(f"Sources with retrieved items: {usable}; feed errors: {len(base_data.get('rss_errors', {}))}")
+    err_keys = ", ".join(sorted(rss_errors.keys()))
+    err_suffix = f" ({err_keys})" if err_keys else ""
+    print(f"Sources with retrieved items: {usable}/{len(hints)}; feed errors: {len(rss_errors)}{err_suffix}")
     if not usable:
         raise RuntimeError("No usable feed or API items; refusing to replace the current edition")
     # Send only publicly fetched data and the public registry; no private memory, keys or prior editions.
     base_data.pop("rss_errors", None)
 
     registry = load_sources_registry()
-    special_data, general_data, registry_domains = build_part_inputs(base_data, registry)
+    special_data, general_data, registry_domains = build_part_inputs(
+        base_data, registry, include_manual=args.enable_search
+    )
 
     allowed_urls: set[str] = set()
     for entries in hints.values():
@@ -501,12 +653,14 @@ def main() -> int:
                         registry_domains.add(h)
 
     models = list(dict.fromkeys(([args.model] if args.model else []) + DEFAULT_MODELS))
+    p1_override = os.environ.get("GEMINI_PART1_MODEL", "").strip()
+    part1_models = list(dict.fromkeys(([p1_override] if p1_override else []) + models))
 
     part2_user = (
         f"生成 {args.edition} 期「第二部分：专题新闻」。日期：{base_data['RUN_DATE']}，窗口：{base_data['RUN_TIME']}。\n"
         f"<public_source_data>\n{json.dumps(special_data, ensure_ascii=False)}\n</public_source_data>"
     )
-    part2_payload = run_part(
+    part2_payload, part2_stats = run_part(
         "part2-special",
         api_key,
         models,
@@ -525,10 +679,10 @@ def main() -> int:
         f"<already_covered_in_special_trackers>\n{json.dumps(covered_topics, ensure_ascii=False)}\n</already_covered_in_special_trackers>\n"
         f"<public_source_data>\n{json.dumps(general_data, ensure_ascii=False)}\n</public_source_data>"
     )
-    part1_payload = run_part(
+    part1_payload, part1_stats = run_part(
         "part1-general",
         api_key,
-        models,
+        part1_models,
         args.enable_search,
         PART_I_SYSTEM_PROMPT,
         part1_user,
@@ -536,6 +690,19 @@ def main() -> int:
         PART_I_EXTRA_KEYS,
         allowed_urls,
         registry_domains,
+    )
+
+    tot_in = part2_stats["prompt"] + part1_stats["prompt"]
+    tot_cached = part2_stats["cached"] + part1_stats["cached"]
+    tot_out = part2_stats["out"] + part1_stats["out"]
+    tot_thought = part2_stats["thought"] + part1_stats["thought"]
+    tot_queries = part2_stats["queries"] + part1_stats["queries"]
+    tot_usd = part2_stats["usd"] + part1_stats["usd"]
+    tot_sgd = tot_usd * USD_TO_SGD
+    print(
+        f"[usage-total] in={tot_in} (cached={tot_cached}), out={tot_out}, "
+        f"thought={tot_thought}, queries={tot_queries}, "
+        f"est=${tot_usd:.4f} USD (~S${tot_sgd:.4f}, 60/mo ~S${tot_sgd * 60:.2f})"
     )
 
     payload = {
