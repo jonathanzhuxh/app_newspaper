@@ -86,7 +86,7 @@ COMMON_HTML_RULES = """HTML 与信源严格规则：
 - 每个栏目 `*_ITEMS` 为若干条 `<li><strong>简短标题：</strong>详细事实、关键数据与背景意义（<a href="原链接" target="_blank" rel="noopener noreferrer">来源名</a>）。</li>` 拼接而成的字符串。
 - 若引用爱好者/社媒未经官方证实的线索，末尾加 `<span class="tag-unverified">未经证实，仅供参考</span>`。
 - 若整栏确实没有任何可核实动态，再返回空字符串 ""（不要硬凑无意义水文）。
-- `SOURCES_ITEMS`：本阶段实际引用的来源列表，格式为 `<li><a href="URL" target="_blank" rel="noopener noreferrer">标题或来源名</a></li>`。"""
+- `SOURCES_ITEMS`：本阶段实际引用的所有来源拼接成的单个 HTML 字符串（不要输出 JSON 数组），每条格式为 `<li><a href="URL" target="_blank" rel="noopener noreferrer">标题或来源名</a></li>`。"""
 
 PART_II_SYSTEM_PROMPT = f"""你是资深中文专题新闻主编，负责生成《私人电子报》「第二部分：专题新闻」的 6 个长期深度追踪栏目。
 
@@ -157,6 +157,15 @@ def host_of(url: str) -> str:
         return ""
 
 
+def build_response_schema(list_keys: list[str], extra_keys: set[str]) -> dict:
+    all_keys = [*list_keys, *sorted(extra_keys)]
+    return {
+        "type": "OBJECT",
+        "properties": {key: {"type": "STRING"} for key in all_keys},
+        "required": all_keys,
+    }
+
+
 def call_gemini(
     api_key: str,
     model: str,
@@ -164,6 +173,7 @@ def call_gemini(
     user_content: str,
     enable_search: bool,
     timeout: int = 240,
+    response_schema: dict | None = None,
 ) -> tuple[str, set[str], set[str], dict]:
     if not re.fullmatch(r"gemini-[a-z0-9.-]+", model):
         raise ValueError("Invalid Gemini model identifier")
@@ -171,11 +181,8 @@ def call_gemini(
     gen_config: dict = {
         "maxOutputTokens": 32768,
     }
-    if model.startswith("gemini-4"):
+    if model.startswith(("gemini-4", "gemini-3")):
         gen_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
-    elif model.startswith(("gemini-3.8", "gemini-3.6")):
-        gen_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
-        gen_config["temperature"] = 0.25
     else:
         gen_config["temperature"] = 0.25
 
@@ -188,6 +195,8 @@ def call_gemini(
         body["tools"] = [{"google_search": {}}]
     else:
         gen_config["responseMimeType"] = "application/json"
+        if response_schema:
+            gen_config["responseSchema"] = response_schema
 
     req = urllib.request.Request(
         url,
@@ -348,6 +357,16 @@ class EditionMarkup(HTMLParser):
         return "".join(self.parts)
 
 
+def _coerce_field_str(value: object) -> str | None:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(x, str) for x in value):
+        return "\n".join(x.strip() for x in value if x.strip())
+    return None
+
+
 def checked_payload(
     payload: dict,
     list_keys: list[str],
@@ -355,13 +374,17 @@ def checked_payload(
     sources: set[str],
     allowed_domains: set[str] | None = None,
 ) -> dict[str, str]:
-    if any(key not in payload or not isinstance(payload[key], str) for key in list_keys):
-        raise ValueError("Gemini response is missing one or more required sections")
     safe = {}
     for key in [*list_keys, *extra_keys]:
-        value = payload.get(key, "")
-        if not isinstance(value, str) or len(value) > 60_000:
-            raise ValueError(f"Invalid edition field: {key}")
+        if key in list_keys and key not in payload:
+            raise ValueError(f"Gemini response is missing required section: {key}")
+        raw_val = payload.get(key, "")
+        value = _coerce_field_str(raw_val)
+        if value is None or len(value) > 60_000:
+            raise ValueError(
+                f"Invalid edition field: {key} "
+                f"(type={type(raw_val).__name__}, len={len(value) if isinstance(value, str) else 'n/a'})"
+            )
         if key in HTML_FIELDS:
             cleaner = EditionMarkup(sources, allowed_domains=allowed_domains)
             cleaner.feed(value)
@@ -551,6 +574,7 @@ def run_part(
     allowed_urls: set[str],
     registry_domains: set[str],
 ) -> tuple[dict[str, str], dict]:
+    response_schema = build_response_schema(list_keys, extra_keys)
     attempts = (
         [(m, True) for m in models] + [(m, False) for m in models]
         if enable_search
@@ -565,6 +589,7 @@ def run_part(
                 user_content,
                 enable_search=use_search,
                 timeout=240,
+                response_schema=response_schema,
             )
             allowed_domains = (grounded_domains | registry_domains) if use_search else None
             payload = checked_payload(
@@ -654,7 +679,10 @@ def main() -> int:
 
     models = list(dict.fromkeys(([args.model] if args.model else []) + DEFAULT_MODELS))
     p1_override = os.environ.get("GEMINI_PART1_MODEL", "").strip()
-    part1_models = list(dict.fromkeys(([p1_override] if p1_override else []) + models))
+    if p1_override and p1_override != args.model:
+        part1_models = list(dict.fromkeys([p1_override] + DEFAULT_MODELS + models))
+    else:
+        part1_models = models
 
     part2_user = (
         f"生成 {args.edition} 期「第二部分：专题新闻」。日期：{base_data['RUN_DATE']}，窗口：{base_data['RUN_TIME']}。\n"
