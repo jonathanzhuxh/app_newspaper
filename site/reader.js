@@ -23,12 +23,22 @@ const KIND_LABELS = {
   fb: 'Facebook',
 };
 
+const ALLOWED_ARTICLE_TAGS = new Set([
+  'article', 'header', 'footer', 'section', 'div', 'h1', 'h2', 'h3',
+  'p', 'span', 'ul', 'ol', 'li', 'strong', 'em', 'br', 'a',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+]);
+const SAFE_CLASS_RE = /^[a-z0-9_-]+$/i;
+const SAFE_ID_RE = /^[a-z][a-z0-9_-]*$/i;
+
 const first = document.documentElement.dataset.project;
+const shell = document.getElementById('newspaper-shell');
 const view = document.getElementById('project-view');
 const feedback = document.getElementById('project-state');
 const viewMenu = document.getElementById('project-views');
 const bar = document.getElementById('project-bar');
 const loading = document.getElementById('project-loading');
+const refreshBtn = document.getElementById('refresh-btn');
 const lockBtn = document.getElementById('lock-btn');
 
 let active = first;
@@ -44,6 +54,10 @@ let sourcesDirty = false;
 let filterSection = 'all';
 let filterKind = 'all';
 let filterQuery = '';
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+}
 
 function esc(str) {
   return String(str ?? '').replace(/[&<>"']/g, ch => ({
@@ -69,7 +83,7 @@ function conceal() {
   authorized = false;
   concealed = true;
   bar.hidden = true;
-  if (viewMenu) viewMenu.hidden = true;
+  if (shell) shell.hidden = true;
   loading.hidden = false;
   feedback.textContent = '';
   view.replaceChildren();
@@ -90,17 +104,81 @@ function markView(v) {
   }
 }
 
-async function renderEdition(route, partView) {
+function safeHref(rawHref) {
+  const href = String(rawHref ?? '').trim();
+  if (!href) return '';
+  if (href.startsWith('#')) {
+    const slug = href.slice(1);
+    return SAFE_ID_RE.test(slug) ? `#np-${slug}` : '';
+  }
+  try {
+    const url = new URL(href);
+    if (!['https:', 'http:'].includes(url.protocol)) return '';
+    if (url.username || url.password) return '';
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeNode(srcNode) {
+  if (srcNode.nodeType === Node.TEXT_NODE) {
+    return document.createTextNode(srcNode.nodeValue ?? '');
+  }
+  if (srcNode.nodeType !== Node.ELEMENT_NODE) return null;
+
+  const rawTag = srcNode.tagName.toLowerCase();
+  if (!ALLOWED_ARTICLE_TAGS.has(rawTag)) return null;
+
+  const outTag = rawTag === 'h1' ? 'h2' : rawTag;
+  const el = document.createElement(outTag);
+
+  if (srcNode.hasAttribute('class')) {
+    const classes = String(srcNode.getAttribute('class') || '')
+      .split(/\s+/)
+      .filter(tok => SAFE_CLASS_RE.test(tok));
+    if (classes.length) el.className = classes.join(' ');
+  }
+
+  const rawId = srcNode.getAttribute('id');
+  if (rawId && SAFE_ID_RE.test(rawId)) {
+    el.id = `np-${rawId}`;
+  }
+
+  const partAttr = srcNode.getAttribute('data-part');
+  if (partAttr === 'general' || partAttr === 'special') {
+    el.setAttribute('data-part', partAttr);
+  }
+
+  const ariaLabel = srcNode.getAttribute('aria-label');
+  if (ariaLabel && ariaLabel.trim()) {
+    el.setAttribute('aria-label', ariaLabel.trim().slice(0, 120));
+  }
+
+  if (outTag === 'a') {
+    const cleanUrl = safeHref(srcNode.getAttribute('href'));
+    if (cleanUrl) {
+      el.setAttribute('href', cleanUrl);
+      if (!cleanUrl.startsWith('#')) {
+        el.target = '_blank';
+        el.rel = 'noopener noreferrer';
+      }
+    }
+  }
+
+  for (const child of srcNode.childNodes) {
+    const cloned = sanitizeNode(child);
+    if (cloned) el.appendChild(cloned);
+  }
+  return el;
+}
+
+function renderEdition(route, partView) {
   const key = editions.get(route) || 'index';
   const html = bundle?.[key] ?? bundle?.index;
   if (typeof html !== 'string') throw new Error('Private Newspaper source unavailable');
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
-  for (const node of doc.querySelectorAll('script, base, meta[http-equiv], iframe, object, embed, link[rel="preconnect"], .edition-bar, .edition-tab, .edition-brand')) {
-    node.remove();
-  }
-
-  // Split 常规新闻 / 专题新闻 cleanly when unified template markers exist.
   const hasGeneral = Boolean(doc.querySelector('[data-part="general"]'));
   const hasSpecial = Boolean(doc.querySelector('[data-part="special"]'));
   if (hasGeneral && hasSpecial) {
@@ -111,29 +189,16 @@ async function renderEdition(route, partView) {
     }
   }
 
-  for (const anchor of doc.querySelectorAll('a[href]')) {
-    const href = anchor.getAttribute('href');
-    if (href.startsWith('#')) continue;
-    try {
-      const url = new URL(href);
-      if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Unsupported URL');
-      anchor.target = '_blank';
-      anchor.rel = 'noopener noreferrer';
-    } catch {
-      anchor.removeAttribute('href');
-    }
+  const articleSrc = doc.querySelector('article.sheet') || doc.body;
+  const sanitized = articleSrc ? sanitizeNode(articleSrc) : null;
+  if (!sanitized) throw new Error('Private Newspaper content empty');
+  if (!sanitized.classList.contains('sheet')) {
+    const wrapper = document.createElement('article');
+    wrapper.className = 'sheet';
+    wrapper.appendChild(sanitized);
+    return { node: wrapper };
   }
-
-  const csp = doc.createElement('meta');
-  csp.httpEquiv = 'Content-Security-Policy';
-  csp.content = "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; form-action 'none'; base-uri 'none'";
-  doc.head.prepend(csp);
-  const frame = document.createElement('iframe');
-  frame.title = 'Private Newspaper';
-  frame.referrerPolicy = 'no-referrer';
-  frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
-  frame.srcdoc = '<!doctype html>\n' + doc.documentElement.outerHTML;
-  return { frame };
+  return { node: sanitized };
 }
 
 /* ==================== 消息源管理 ==================== */
@@ -293,7 +358,7 @@ function openSourceModal(existing = null, defaultSection = '') {
 async function renderSourcesManager() {
   loading.hidden = true;
   bar.hidden = false;
-  if (viewMenu) viewMenu.hidden = false;
+  if (shell) shell.hidden = false;
   feedback.textContent = '';
 
   await ensureSourcesLoaded();
@@ -488,6 +553,13 @@ async function show(route) {
   active = route;
   markView(activeView);
   feedback.textContent = '';
+  window.scrollTo(0, 0);
+
+  if (window.innerWidth <= 820) {
+    viewMenu?.querySelector('[aria-current="page"]')?.scrollIntoView({
+      inline: 'center', block: 'nearest', behavior: 'smooth',
+    });
+  }
 
   if (activeView === 'sources') {
     await renderSourcesManager();
@@ -495,21 +567,19 @@ async function show(route) {
   }
 
   try {
-    const { frame } = await renderEdition(route, activeView);
+    const { node } = renderEdition(route, activeView);
     if (signal.aborted || !authorized) return;
-    frame.addEventListener('load', () => {
-      if (signal.aborted || !authorized) return;
-      if (sessionExpiry <= Date.now()) { lock(); return; }
-      loading.hidden = true;
-      bar.hidden = false;
-      if (viewMenu) viewMenu.hidden = false;
-    }, { once: true });
-    view.replaceChildren(frame);
+    if (sessionExpiry <= Date.now()) { lock(); return; }
+    view.replaceChildren(node);
+    loading.hidden = true;
+    bar.hidden = false;
+    if (shell) shell.hidden = false;
   } catch {
     if (!signal.aborted) fail('暂时无法读取报纸，请稍后刷新。');
   }
 }
 
+refreshBtn?.addEventListener('click', () => location.reload());
 lockBtn.addEventListener('click', lock);
 
 viewMenu?.addEventListener('click', event => {
