@@ -69,6 +69,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ inputs.model || vars.GEMINI_MODEL }}
+          GEMINI_PART1_MODEL: ${{ inputs.model || vars.GEMINI_PART1_MODEL }}
           INPUT_SEARCH: ${{ inputs.enable_search }}
           VAR_SEARCH: ${{ vars.ENABLE_SEARCH_GROUNDING }}
           EDITION: ${{ steps.edition.outputs.name }}

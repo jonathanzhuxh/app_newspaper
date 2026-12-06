@@ -282,6 +282,9 @@ def _parse_feed_with_stats(
 ) -> tuple[list[str], int]:
     """Parse RSS 2.0, Atom 1.0, or RSS 1.0 (RDF) with optional age and keyword filtering."""
     root = ET.fromstring(xml_text)
+    root_tag = root.tag.rsplit("}", 1)[-1].lower()
+    if root_tag not in ("rss", "feed", "rdf"):
+        raise ValueError(f"unsupported XML root <{root_tag}>")
     ref_now = now_utc or datetime.now(timezone.utc)
     max_delta = timedelta(hours=max_age_hours) if max_age_hours is not None and max_age_hours > 0 else None
     kw_lower = [k.strip().lower() for k in (filter_keywords or []) if k and k.strip()]
@@ -386,26 +389,23 @@ def fetch_single_xml_feed(
     else:
         key, url, limit, fallback, max_age_hours, filter_keywords = spec
     try:
-        entries, raw_count = _parse_feed_with_stats(
+        entries, _ = _parse_feed_with_stats(
             http_get_text(url, timeout=12),
             limit=limit,
             max_age_hours=max_age_hours,
             filter_keywords=filter_keywords,
         )
-        if raw_count > 0:
-            return key, entries, None
-        raise ValueError("empty feed")
+        return key, entries, None
     except Exception as exc:
         if fallback:
             try:
-                entries, raw_count = _parse_feed_with_stats(
+                entries, _ = _parse_feed_with_stats(
                     http_get_text(fallback, timeout=12),
                     limit=limit,
                     max_age_hours=max_age_hours,
                     filter_keywords=filter_keywords,
                 )
-                if raw_count > 0:
-                    return key, entries, f"used fallback ({fallback}) after primary error: {exc}"
+                return key, entries, f"used fallback ({fallback}) after primary error: {exc}"
             except Exception as fb_exc:
                 return key, [], f"primary failed ({exc}); fallback failed ({fb_exc})"
         return key, [], str(exc)
