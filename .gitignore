@@ -1,7 +1,5 @@
 # Plaintext editions and memory stay on the publishing machine; only editions.enc.json is published.
 /index.html
-/morning.html
-/evening.html
 /memory/
 .editions.plain.json
 .DS_Store

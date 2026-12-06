@@ -1,29 +1,7 @@
-name: Generate & Encrypt Newspaper
+name: Generate Private Newspaper
 
 on:
-  schedule:
-    - cron: '50 23 * * *'
-    - cron: '50 11 * * *'
   workflow_dispatch:
-    inputs:
-      edition:
-        description: '期次'
-        default: auto
-        type: choice
-        options: [auto, morning, evening]
-      publish:
-        description: '提交加密期次到 editions.enc.json（默认发布）'
-        default: true
-        type: boolean
-      enable_search:
-        description: 'Gemini Google Search Grounding（auto 跟随仓库变量 ENABLE_SEARCH_GROUNDING）'
-        default: auto
-        type: choice
-        options: [auto, 'true', 'false']
-      model:
-        description: '可选 Gemini 模型'
-        default: ''
-        type: string
 
 permissions:
   contents: read
@@ -38,10 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:
-      edition: ${{ steps.edition.outputs.name }}
+      window_end: ${{ steps.gen.outputs.window_end }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -49,53 +28,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Resolve edition
-        id: edition
-        env:
-          CHOSEN: ${{ inputs.edition }}
-          SCHEDULE: ${{ github.event.schedule }}
-        run: |
-          edition="${CHOSEN:-auto}"
-          if [ "$edition" = auto ]; then
-            case "$SCHEDULE" in
-              '50 23 * * *') edition=morning ;;
-              '50 11 * * *') edition=evening ;;
-              *) hour=$(TZ=Asia/Singapore date +%H); if (( 10#$hour < 14 )); then edition=morning; else edition=evening; fi ;;
-            esac
-          fi
-          case "$edition" in morning|evening) ;; *) exit 1 ;; esac
-          echo "name=$edition" >> "$GITHUB_OUTPUT"
       - name: Generate and encrypt
+        id: gen
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ inputs.model || vars.GEMINI_MODEL }}
-          GEMINI_PART1_MODEL: ${{ inputs.model || vars.GEMINI_PART1_MODEL }}
-          INPUT_SEARCH: ${{ inputs.enable_search }}
-          VAR_SEARCH: ${{ vars.ENABLE_SEARCH_GROUNDING }}
-          EDITION: ${{ steps.edition.outputs.name }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_PART1_MODEL: ${{ vars.GEMINI_PART1_MODEL }}
+          ENABLE_SEARCH_GROUNDING: ${{ vars.ENABLE_SEARCH_GROUNDING || 'false' }}
         run: |
-          if [ "$INPUT_SEARCH" = "true" ] || [ "$INPUT_SEARCH" = "false" ]; then
-            ENABLE_SEARCH_GROUNDING="$INPUT_SEARCH"
-          else
-            ENABLE_SEARCH_GROUNDING="${VAR_SEARCH:-false}"
-          fi
-          export ENABLE_SEARCH_GROUNDING
           mkdir -p "$RUNNER_TEMP/encrypted-newspaper"
           python3 scripts/generate_brief_gemini.py \
-            --edition "$EDITION" \
-            --encrypted-out "$RUNNER_TEMP/encrypted-newspaper/$EDITION.enc.json"
+            --encrypted-out "$RUNNER_TEMP/encrypted-newspaper/editions.enc.json" \
+            --meta-out "$RUNNER_TEMP/encrypted-newspaper/meta.json"
+          window_end=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["window_end"])' "$RUNNER_TEMP/encrypted-newspaper/meta.json")
+          echo "window_end=$window_end" >> "$GITHUB_OUTPUT"
       - name: Transfer ciphertext to publish job
-        if: github.event_name == 'schedule' || inputs.publish
         uses: actions/upload-artifact@v4
         with:
           name: encrypted-edition
-          path: ${{ runner.temp }}/encrypted-newspaper/${{ steps.edition.outputs.name }}.enc.json
+          path: ${{ runner.temp }}/encrypted-newspaper/editions.enc.json
           if-no-files-found: error
           retention-days: 1
 
   publish:
     needs: generate
-    if: github.event_name == 'schedule' || inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -108,11 +64,10 @@ jobs:
         with:
           name: encrypted-edition
           path: ${{ runner.temp }}/encrypted-newspaper
-      - name: Commit only the selected encrypted edition
+      - name: Publish encrypted archive
         env:
-          EDITION: ${{ needs.generate.outputs.edition }}
+          WINDOW_END: ${{ needs.generate.outputs.window_end }}
         run: |
-          case "$EDITION" in morning|evening) ;; *) exit 1 ;; esac
           git fetch origin main
           git merge --ff-only origin/main
           git diff --quiet "$GITHUB_SHA" HEAD -- newspaper-key.json || {
@@ -120,10 +75,10 @@ jobs:
             exit 1
           }
           path="editions.enc.json"
-          cp "$RUNNER_TEMP/encrypted-newspaper/$EDITION.enc.json" "$path"
+          cp "$RUNNER_TEMP/encrypted-newspaper/editions.enc.json" "$path"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- "$path"
           git diff --cached --quiet -- "$path" && exit 0
-          git commit --only -m "chore(brief): publish cloud $EDITION edition" -- "$path"
+          git commit --only -m "chore(brief): publish Private Newspaper (generated=${WINDOW_END})" -- "$path"
           git push origin HEAD:main

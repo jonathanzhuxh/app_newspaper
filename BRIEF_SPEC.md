@@ -1,20 +1,20 @@
-# Newspaper 简报生成规范（统一模板 · 一天两期）
+# Private Newspaper 生成规范（统一模板 · 手动一键触发）
 
-本仓库内置轻量辅助脚本 `scripts/brief_helper.py`，自动完成**时间计算、新加坡气象抓取、汇率与涨跌幅计算、全板块 RSS/Atom/RDF/JSON 并发抓取、统一模板渲染、去重日志更新、加密与防休眠 `git push`，以及可选的生成完毕邮件通知**。
+本仓库内置轻量辅助脚本 `scripts/brief_helper.py` 与云端生成器 `scripts/generate_brief_gemini.py`，自动完成**上次成功生成时间戳解析、动态窗口时间计算、新加坡气象抓取、汇率与涨跌幅计算、全板块 RSS/Atom/RDF/JSON 并发抓取、统一模板渲染、去重日志更新、加密与推送，以及可选的生成完毕邮件通知**。
 
-早报（08:00 SGT）与晚报（20:00 SGT）共用同一套模板 `template/edition-template.html`，不再区分早/晚报专属版面；取消顶部速览卡，天气和气象合并为第一板块，汇率内嵌于国际新闻。
+统一品牌为 **Private Newspaper**，共用 `template/edition-template.html` 模板；不设固定定时调度，改为从 GitHub App / 网页端一键手动触发，抓取窗口固定为「**上次成功生成 Private Newspaper → 本次任务触发时刻**」。
 
 ## 一、三步极简执行流程
 
 1. **拉取最新仓库并获取基础数据**（并发抓取约 5–7 秒，无需 AI 盲扫）：
    ```bash
    git pull --rebase origin main
-   python3 scripts/brief_helper.py base --edition morning   # 早报；晚报改为 evening
+   python3 scripts/brief_helper.py base   # 默认以上次生成 editions.enc.json 到触发时刻为窗口；可用 --since <ISO8601> 覆盖
    ```
-   脚本输出 `RUN_DATE`、`RUN_TIME`、`GENERATED_TIME`、新加坡天气与空气质量、SGD 汇率，以及覆盖全部 12 个板块的 `rss_hints`（含各板块官方 RSS/Atom/RDF 与定向 Google News RSS 的标题及摘要，经发布时间窗口与关键词预筛；外加 Launch Library 2 发射详情与预告、ESPN 勇士战绩/赛程、球队新闻与最近一场球员 Box Score 及伤病动态）；个别源超时或回退备用源会在 `rss_errors` 中注明，不阻塞出报。
+   脚本输出 `WINDOW_START_UTC`、`WINDOW_END_UTC`、`RUN_DATE`、`RUN_TIME`、`GENERATED_TIME`、新加坡天气与空气质量、SGD 汇率，以及覆盖全部 12 个板块的 `rss_hints`（含各板块官方 RSS/Atom/RDF 与定向 Google News RSS 的标题及摘要，按 `[上次生成时刻, 当前触发时刻]` 与关键词严格预筛并动态改写 Google News `when:` 参数；外加 Launch Library 2 发射详情与预告、ESPN 勇士战绩/赛程、球队新闻与窗口内球员 Box Score 及伤病动态）；个别源超时或回退备用源会在 `rss_errors` 中注明，不阻塞生成。
 
-2. **联网补全新闻并写入 JSON 文件**（例如 `/tmp/brief_content.json`）：
-   - **选稿铁律**：**每个大栏目不限制条数，但每个内容方向都不必硬凑**。某方向在当期 12 小时窗口内无实质更新就直接略过；整栏无更新时可留空或省略该字段（脚本会自动填「本期窗口内无重大新增动态。」），勇士与小嶋阳菜的表格同样按需渲染，无数据时不输出空表。
+2. **汇总新闻并写入 JSON 文件**（例如 `/tmp/brief_content.json`）：
+   - **选稿铁律**：**每个大栏目不限制条数，但每个内容方向都不必硬凑**。某方向在当前抓取窗口内无实质更新就直接略过；整栏无更新时可留空或省略该字段（脚本会自动填「本期窗口内无重大新增动态。」），勇士与小嶋阳菜的表格同样按需渲染，无数据时不输出空表。
    - **父子栏目去重（专题优先、常规排除）**：榜鹅本地与重大工程不进「国内新闻」；SAF 不进「军事新闻」；SpaceX 不进「全球航天新闻」；SpaceX/Starlink/Starship 归「SpaceX 动态」，Antigravity、Claude、xAI/Grok Bot 归「科技新闻」。
    - **第一部分：常规新闻**
      - `WEATHER_NOTE`（可选）：**天气和气象**补充提示（气象四项数据已由 `base` 自动填充，无特殊降雨/烟霾预警可省略）
@@ -28,21 +28,21 @@
      - `SPECIAL_TOPICS_ITEMS`：**新加坡重大工程建设**（MRT/LRT、大士港、NSC、PLAB 迁移、长岛计划、南部濒水区、PDD 重大规划）
      - `SAF_ITEMS`：**新加坡军队动态**（MINDEF 与 SAF）
      - `SPACEX_ITEMS`：**SpaceX 动态**（Starship、Starbase 产线/测试、猎鹰发射与回收、龙飞船、Starlink、公司战略，优先结合 NASASpaceflight、LabPadre、CSI Starbase 等专业追踪者）
-     - `GSW_ITEMS`：**金州勇士**（最新比分/战绩、下场赛程、比赛复盘与技战术分析）；如有新比赛再填 `GSW_BOXSCORE_TITLE`、`GSW_BOXSCORE_ROWS`、`GSW_BOXSCORE_CAPTION`
+     - `GSW_ITEMS`：**金州勇士**（最新比分/战绩、下场赛程、比赛复盘与技战术分析）；如本窗口内有已完成比赛再填 `GSW_BOXSCORE_TITLE`、`GSW_BOXSCORE_ROWS`、`GSW_BOXSCORE_CAPTION`
      - `HLT_ITEMS`：**小嶋阳菜**（本人动态、Her lip to / BEAUTY / ROSIER / yutori 商业动态与消费者风评）；如有实质风评/渠道数据更新再填 `HLT_TABLE_ROWS`、`HLT_TABLE_CAPTION`
    - **收尾字段**：
      - `SOURCES_ITEMS`（参考来源 `<li>...</li>`）
      - `MEMORY_SUMMARY`（字符串数组，用于写入 `memory/memory-log.md`，不写入通知邮件）
 
-3. **一键渲染、推送并发送邮件通知**：
+3. **一键渲染、加密与推送**：
    ```bash
-   python3 scripts/brief_helper.py publish --edition morning --json-file /tmp/brief_morning.json
+   python3 scripts/brief_helper.py publish --json-file /tmp/brief_content.json
    ```
-   脚本会自动渲染 `morning.html`（或 `evening.html`）与 `index.html`、更新 `memory/memory-log.md`、加密生成 `editions.enc.json`、在 macOS 上防休眠 `git push`。邮件默认关闭；只有配置好 SMTP、发布命令显式加 `--notify`，且成功推送才发送链接，不附正文或内容摘要。
+   脚本会自动渲染 `index.html`、更新 `memory/memory-log.md`、加密生成 `editions.enc.json`（提交信息附带 `generated=<UTC ISO>` 供下一次自动衔接时间窗口）、并在 macOS 上防休眠 `git push`。邮件默认关闭；只有配置好 SMTP、发布命令显式加 `--notify`，且成功推送才发送链接，不附正文或内容摘要。
 
 ## 二、优先参考来源
 
-标有「已接入 `base`」的 RSS、Atom、RDF 和 JSON 接口会在第 1 步自动并发拉取，并由脚本按时间窗口与关键词预筛去重；下节官方社媒在手动补充检索或人工核查时按需核对。所有来源排除中国大陆官媒、香港英文亲建制媒体及法轮功系媒体。
+标有「已接入 `base`」的 RSS、Atom、RDF 和 JSON 接口会在第 1 步自动并发拉取，并由脚本按「上次成功生成时刻 → 本次触发时刻」时间窗口与关键词预筛去重；下节官方社媒在手动补充检索或人工核查时按需核对。所有来源排除中国大陆官媒、香港英文亲建制媒体及法轮功系媒体。
 
 | 栏目 | 优先参考（以已接入 `base` 为主） | 补充与备用 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@
 | 金州勇士 | [NBA](https://x.com/NBA)、[金州勇士](https://x.com/warriors) | [NBA](https://www.instagram.com/nba/)、[金州勇士](https://www.instagram.com/warriors/) |
 | 小嶋阳菜 | [小嶋阳菜](https://x.com/kojiharunyan)、[Her lip to](https://x.com/Herlipto_info) | [小嶋阳菜](https://www.instagram.com/nyanchan22/)、[Her lip to](https://www.instagram.com/herlipto/)、[Her lip to BEAUTY](https://www.instagram.com/herliptobeauty/)、[ROSIER by Her lip to](https://www.instagram.com/rosier_by_hlt/) |
 
-- X、Instagram 和 Facebook 的公开原创帖按当期相关栏目固定检查。原帖是发布者公告与发言的一手来源，跨平台去重；转述不是一手消息。社媒或 RSSHub 取不到时改查官方网页，不阻塞出报，也不要视为无更新。
+- X、Instagram 和 Facebook 的公开原创帖按当期相关栏目固定检查。原帖是发布者公告与发言的一手来源，跨平台去重；转述不是一手消息。社媒或 RSSHub 取不到时改查官方网页，不阻塞生成，也不要视为无更新。
 - 专业追踪者账号用于获取现场测试、航拍、工程结构、回收船与在轨编目的一手线索；正式发射时间、赛果和官方里程碑仍与官网核对，未经官方证实的推断标注「未经证实，仅供参考」。
 
 ## 四、生成完毕邮件通知配置（可选）
@@ -95,16 +95,16 @@
    python3 scripts/brief_helper.py test-email
    ```
 
-默认不发邮件。仅在验证收件人并希望该期发出时，给 `publish` 加 `--notify`；`--no-push` 时不会发出。
+默认不发邮件。仅在验证收件人并希望该次通知发出时，给 `publish` 加 `--notify`；`--no-push` 时不会发出。
 
 ## 五、消息源管理
 
-阅读器支持在当前浏览器建立草稿并导出 `sources.json`，不会要求 GitHub 写入令牌，也不会从浏览器推送。先审核导出的公开链接，再在发布用 Mac 的仓库中更新清单，或用 `base --sources-file` 读取本机私有副本。请勿把凭据、需要登录的链接或私人订阅写入公开清单。
+阅读器支持在当前浏览器建立草稿并导出 `sources.json`，不会要求 GitHub 写入令牌，也不会从浏览器推送。先审核导出的公开链接，再在发布用机器更新清单，或用 `base --sources-file` 读取本机私有副本。请勿把凭据、需要登录的链接或私人订阅写入公开清单。
 
-## 六、GitHub Actions 云端生成（可选）
+## 六、GitHub Actions 云端一键生成
 
-在仓库 Settings → Secrets and variables → Actions 新增 Secret `GEMINI_API_KEY`，可按需配置仓库变量 `GEMINI_MODEL`（默认依次回退 `gemini-3.8-flash`、`gemini-3.5-flash-lite`，亦可通过 `GEMINI_PART1_MODEL` 为常规新闻单独指定模型）与 `ENABLE_SEARCH_GROUNDING`（日常建议设为 `false`，完全由定点 RSS/Atom/API + Python 预筛驱动以显著降低 token 消耗，可在手动触发时选择开启）。不要把密钥放到代码、数据源或聊天里。
+在仓库 Settings → Secrets and variables → Actions 新增 Secret `GEMINI_API_KEY`，并配置仓库变量 `GEMINI_MODEL`（当前 `gemini-4-hydrogen`，负责专题新闻）、`GEMINI_PART1_MODEL`（当前 `gemini-3.5-flash-lite`，负责常规新闻）与 `ENABLE_SEARCH_GROUNDING`（建议设为 `false`，完全由定点 RSS/Atom/API + Python 预筛驱动）。不要把密钥放到代码、数据源或聊天里。
 
-可在 Actions → Generate & Encrypt Newspaper 手动触发（`publish` 默认为 `true`，可关闭作试运行；`enable_search` 选 `auto` 时跟随变量 `ENABLE_SEARCH_GROUNDING`）。定时任务为新加坡时间 **07:50 / 19:50**（UTC `50 23` / `50 11`），GitHub Actions 可能略有延迟。
+工作流 `Actions → Generate Private Newspaper`（`.github/workflows/generate-brief.yml`）已移除全部定时调度，且**无需任何输入参数**——在 GitHub iOS App 或网页端点击 **Run workflow** 即可一键生成并自动加密发布到 `editions.enc.json`。
 
-云端脚本分两阶段生成（先专题新闻、再常规新闻，严格执行「专题优先、常规排除」），关闭搜索时省略 `manual_sources` 清单并开启强约束 JSON 输出，同时在 Actions 日志打印各阶段与总计的纯数字 token 用量与预估 USD/SGD 成本；仅使用公钥 `newspaper-key.json` 加密更新根目录 `editions.enc.json`（格式为 `{ "index": html, "<edition>": html }`）。阅读器解锁后直接拉取最新 `editions.enc.json`，无需每期重新部署 Pages；不提交明文、不缓存私人去重记录、不发送邮件。本机流程照常使用本机去重记录。
+检出时启用 `fetch-depth: 0` 以读取 `editions.enc.json` 最近一次成功发布的提交时间（优先解析提交标题中的 `generated=<UTC ISO>`，兼容历史提交时间），将抓源窗口精确锁定为「**上一次成功生成 Private Newspaper → 本次任务触发时刻**」，并自动改写 Google News RSS 的 `when:` 参数。生成分两阶段执行（先专题新闻、再常规新闻，严格执行「专题优先、常规排除」），关闭搜索时省略 `manual_sources` 清单并启用 `responseSchema` 强制 JSON 输出，在 Actions 日志打印各阶段与总计的纯数字 token 用量与预估 USD/SGD 成本；仅使用公钥 `newspaper-key.json` 加密更新 `editions.enc.json`（格式为 `{"index": html}`）。阅读器解锁后直接拉取最新 `editions.enc.json`，无需重新部署 Pages；不提交明文、不缓存私人去重记录、不发送邮件。

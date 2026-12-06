@@ -12,8 +12,6 @@ const SOURCES_STORAGE_KEY = 'newspaper_sources_draft_v1';
 
 const editions = new Map([
   ['newspaper', 'index'],
-  ['newspaper-morning', 'morning'],
-  ['newspaper-evening', 'evening'],
 ]);
 
 const KIND_LABELS = {
@@ -95,7 +93,7 @@ function markView(v) {
 async function renderEdition(route, partView) {
   const key = editions.get(route) || 'index';
   const html = bundle?.[key] ?? bundle?.index;
-  if (typeof html !== 'string') throw new Error('Newspaper source unavailable');
+  if (typeof html !== 'string') throw new Error('Private Newspaper source unavailable');
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
   for (const node of doc.querySelectorAll('script, base, meta[http-equiv], iframe, object, embed, link[rel="preconnect"], .edition-bar, .edition-tab, .edition-brand')) {
@@ -131,7 +129,7 @@ async function renderEdition(route, partView) {
   csp.content = "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; form-action 'none'; base-uri 'none'";
   doc.head.prepend(csp);
   const frame = document.createElement('iframe');
-  frame.title = 'Newspaper';
+  frame.title = 'Private Newspaper';
   frame.referrerPolicy = 'no-referrer';
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   frame.srcdoc = '<!doctype html>\n' + doc.documentElement.outerHTML;
@@ -530,7 +528,7 @@ window.addEventListener('pageshow', event => {
 
 async function start() {
   if (!editions.has(first)) {
-    fail('无法识别报纸期次，请从私人领域重新打开。');
+    fail('无法识别页面路由，请从私人领域重新打开。');
     return;
   }
   const session = await readSession();

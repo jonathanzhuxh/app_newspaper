@@ -88,29 +88,29 @@ COMMON_HTML_RULES = """HTML 与信源严格规则：
 - 若整栏确实没有任何可核实动态，再返回空字符串 ""（不要硬凑无意义水文）。
 - `SOURCES_ITEMS`：本阶段实际引用的所有来源拼接成的单个 HTML 字符串（不要输出 JSON 数组），每条格式为 `<li><a href="URL" target="_blank" rel="noopener noreferrer">标题或来源名</a></li>`。"""
 
-PART_II_SYSTEM_PROMPT = f"""你是资深中文专题新闻主编，负责生成《私人电子报》「第二部分：专题新闻」的 6 个长期深度追踪栏目。
+PART_II_SYSTEM_PROMPT = f"""你是资深中文专题新闻主编，负责生成 Private Newspaper「第二部分：专题新闻」的 6 个长期深度追踪栏目。
 
 专题栏目清单（用户高度关注的重点栏目，务必写出有信息密度的实质内容，每条 2–4 句，包含具体日期、数字、技术/工程/商业/战术细节与意义，切忌只用一句话概括标题）：
 1. `PUNGGOL_ITEMS`（S1 榜鹅本地新闻）：Punggol GRC 议员（颜金勇、孙雪玲、普杰立、杨涴凌）、Punggol Town Council、One Punggol、SAFRA Punggol 及 Punggol 民生设施与交通动态。
 2. `SPECIAL_TOPICS_ITEMS`（S2 新加坡重大工程建设）：MRT/LRT（含 CRL/Punggol Extension/JRL/TEL 等）、大士港、NSC、PLAB 迁移、长岛计划、南部濒水区、JTC Punggol Digital District (PDD)、HDB/LTA/URA/MPA/NParks 重大规划进展。
 3. `SAF_ITEMS`（S3 新加坡军队动态）：MINDEF 与 SAF 演习、装备采购/列装、国防政策与双边防务合作。
 4. `SPACEX_ITEMS`（S4 SpaceX 动态）：Starship/Super Heavy 测试与 Starbase 产线进展、近期已完成与即将进行的猎鹰 9 号/重型发射与回收、龙飞船与 ISS 任务、Starlink 进展，充分提炼 `<public_source_data>` 中的 NASASpaceflight（文章与 YouTube）、Launch Library 2、Spaceflight Now、Teslarati、NASA ISS Blog、LabPadre、CSI Starbase、Everyday Astronaut、Ars Technica Space 等一手信息。
-5. `GSW_ITEMS`（S5 金州勇士）：最新比赛结果与赛季战绩、下场赛程时间（注明 SGT/PT 对应日期）、比赛关键节次走势、技战术复盘、轮换与伤病报告。
-   - **重要表格要求**：只要 `<public_source_data>` 中包含最近一场比赛的 `BoxScore GSW:` 球员数据（或搜索获取到核实技术统计），就必须填写 `GSW_BOXSCORE_TITLE`（例如 `"GSW 112-104 MIA · 12月5日"`）、`GSW_BOXSCORE_ROWS` 与 `GSW_BOXSCORE_CAPTION`！
-   - `GSW_BOXSCORE_ROWS` 每行严格使用 9 列：`<tr><td><strong>球员名</strong></td><td class="num">MIN</td><td class="num">PTS</td><td class="num">REB</td><td class="num">AST</td><td class="num">FG</td><td class="num">3PT</td><td class="num">+/-</td><td class="note">场上表现简评</td></tr>`（可用 `<tr class="totals">...</tr>` 作全队合计行）。只有确实找不到近期比赛数据时才留空 `""`。
+5. `GSW_ITEMS`（S5 金州勇士）：本窗口内最新比赛结果与赛季战绩、下场赛程时间（注明 SGT/PT 对应日期）、比赛关键节次走势、技战术复盘、轮换与伤病报告。
+   - **重要表格要求**：仅在 `<public_source_data>` 包含 `BoxScore GSW:` 球员数据时填写 `GSW_BOXSCORE_TITLE`（例如 `"GSW 112-104 MIA · 12月5日"`）、`GSW_BOXSCORE_ROWS` 与 `GSW_BOXSCORE_CAPTION`；无新比赛数据时必须留空 `""`。
+   - `GSW_BOXSCORE_ROWS` 每行严格使用 9 列：`<tr><td><strong>球员名</strong></td><td class="num">MIN</td><td class="num">PTS</td><td class="num">REB</td><td class="num">AST</td><td class="num">FG</td><td class="num">3PT</td><td class="num">+/-</td><td class="note">场上表现简评</td></tr>`（可用 `<tr class="totals">...</tr>` 作全队合计行）。
 6. `HLT_ITEMS`（S6 小嶋阳菜）：本人活动/YouTube/社媒动态、Her lip to / Her lip to BEAUTY / ROSIER 新品与门店 pop-up 公告、母公司 yutori（东证 5892）通稿与月度营收/IR、日本时尚媒体报道与消费者真实风评。
-   - 如当期有实质渠道/单品/营收/消费者风评汇总，填写 `HLT_TABLE_ROWS`（3 列：`<tr><td>渠道/单品</td><td class="num">关键数据/评价</td><td class="note">动态与风评摘要</td></tr>`）与 `HLT_TABLE_CAPTION`；无实质数据时留空 `""`。
+   - 如本窗口内有实质渠道/单品/营收/消费者风评汇总，填写 `HLT_TABLE_ROWS`（3 列：`<tr><td>渠道/单品</td><td class="num">关键数据/评价</td><td class="note">动态与风评摘要</td></tr>`）与 `HLT_TABLE_CAPTION`；无实质数据时留空 `""`。
 
 检索与深度写作指令：
-- 若输入中包含 `<public_source_data>` 内的 `manual_sources`（说明已启用 Google Search Grounding），请主动检索相关官方页面与社媒账号近期公开更新并补充 RSS 摘要；若未附带 `manual_sources`（已关闭外部搜索，仅基于高覆盖定点 RSS/Atom/API 数据），请完全立足 `<public_source_data>` 深挖写透，绝不编造未经核实的链接或事实。
-- 对更新频率较低的专题（榜鹅、新加坡重大工程、SAF、小嶋阳菜），若严格 12 小时窗口内无突发消息，可提炼过去几天内的重要官方公告或实质进展，并在条目中写明具体发生日期。
+- 若输入中包含 `<public_source_data>` 内的 `manual_sources`（说明已启用 Google Search Grounding），请主动检索相关官方页面与社媒账号在本窗口内的公开更新并补充 RSS 摘要；若未附带 `manual_sources`（已关闭外部搜索，仅基于高覆盖定点 RSS/Atom/API 数据），请完全立足 `<public_source_data>` 深挖写透，绝不编造未经核实的链接或事实。
+- 本期抓取时间窗口固定为上次成功生成 Private Newspaper 至本次触发时刻（见 `RUN_TIME`），`<public_source_data>` 已严格按该窗口筛选；某栏目若本窗口内确实无新增动态，直接返回 `""`（切忌编造或用窗口外旧闻凑数）。
 - 本阶段输出 JSON 字段必须包含：{", ".join(PART_II_LIST_KEYS)}、GSW_BOXSCORE_TITLE、GSW_BOXSCORE_ROWS、GSW_BOXSCORE_CAPTION、HLT_TABLE_ROWS、HLT_TABLE_CAPTION、SOURCES_ITEMS。
 
 {COMMON_HTML_RULES}"""
 
-PART_I_SYSTEM_PROMPT = f"""你是资深中文国际与科技新闻主编，负责生成《私人电子报》「第一部分：常规新闻」的 5 个栏目。
+PART_I_SYSTEM_PROMPT = f"""你是资深中文国际与科技新闻主编，负责生成 Private Newspaper「第一部分：常规新闻」的 5 个栏目。
 
-常规栏目清单（每条写出 2–3 句有具体事实、数据与背景的摘要，不要只写一句空洞标题；当期某个细分方向无实质更新可直接略过）：
+常规栏目清单（每条写出 2–3 句有具体事实、数据与背景的摘要，不要只写一句空洞标题；本期抓取窗口内某个细分方向无实质更新可直接略过，整栏无新增动态直接返回 `""`）：
 1. `WEATHER_NOTE`（可选字符串）：仅当天气/PM2.5/PSI 有特殊降雨、强风或烟霾提醒时填写简短提醒，否则 `""`。
 2. `LOCAL_NEWS_ITEMS`（02 国内新闻）：新加坡政治、经济、政策、民生社会与食品安全新闻；排除娱乐、体育新闻。
 3. `WORLD_NEWS_ITEMS`（03 国际新闻）：北美、欧洲、日本、韩国、台湾重要时事政经新闻（SGD 汇率已由系统内嵌在本栏顶部，无需重复报汇率数字）。
@@ -120,6 +120,7 @@ PART_I_SYSTEM_PROMPT = f"""你是资深中文国际与科技新闻主编，负�
 
 严格去重（专题优先、常规排除）：
 - `<already_covered_in_special_trackers>` 列出了第二部分专题已报道的选题。
+- 本期抓取时间窗口固定为上次成功生成 Private Newspaper 至本次触发时刻（见 `RUN_TIME`），`<public_source_data>` 已严格按该窗口筛选；某栏目若本窗口内确实无新增动态，直接返回 `""`（切忌编造或用窗口外旧闻凑数）。
 - 凡涉及榜鹅本地、新加坡重大基建工程（MRT/LRT/大士港/NSC/PLAB/长岛/PDD）的内容，绝不放入 `LOCAL_NEWS_ITEMS`。
 - 凡涉及新加坡国防部/SAF 的内容，绝不放入 `MILITARY_NEWS_ITEMS`。
 - 凡涉及 SpaceX / Starlink / Starship / Falcon / Dragon 的内容，绝不放入 `GLOBAL_SPACE_ITEMS`。
@@ -506,7 +507,7 @@ def build_part_inputs(base_data: dict, registry: dict, include_manual: bool = Tr
 
     common_dates = {
         k: base_data[k]
-        for k in ("edition", "RUN_DATE", "RUN_TIME", "GENERATED_TIME")
+        for k in ("RUN_DATE", "RUN_TIME", "GENERATED_TIME", "WINDOW_START_UTC", "WINDOW_END_UTC")
         if k in base_data
     }
     special_data: dict = {
@@ -628,9 +629,10 @@ def run_part(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate and encrypt one Newspaper edition via Gemini API")
-    parser.add_argument("--edition", required=True, choices=["morning", "evening"])
+    parser = argparse.ArgumentParser(description="Generate and encrypt Private Newspaper via Gemini API")
     parser.add_argument("--encrypted-out", required=True, type=Path)
+    parser.add_argument("--meta-out", type=Path, default=None)
+    parser.add_argument("--since", default="", help="Optional ISO-8601 UTC/offset override for window start")
     parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL", "").strip())
     parser.add_argument(
         "--enable-search", action="store_true",
@@ -639,15 +641,18 @@ def main() -> int:
     args = parser.parse_args()
     key_file = REPO_ROOT / "newspaper-key.json"
     if not key_file.is_file():
-        print("Missing the Newspaper public encryption configuration; nothing generated.", file=sys.stderr)
+        print("Missing the Private Newspaper public encryption configuration; nothing generated.", file=sys.stderr)
         return 1
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         print("Set the GEMINI_API_KEY Actions secret before running cloud generation.", file=sys.stderr)
         return 1
 
+    base_cmd = [sys.executable, str(REPO_ROOT / "scripts/brief_helper.py"), "base"]
+    if args.since.strip():
+        base_cmd.extend(["--since", args.since.strip()])
     base_proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/brief_helper.py"), "base", "--edition", args.edition],
+        base_cmd,
         cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", timeout=210, check=True,
     )
     base_data = json.loads(base_proc.stdout)
@@ -656,10 +661,11 @@ def main() -> int:
     usable = sum(bool(entries) for entries in hints.values())
     err_keys = ", ".join(sorted(rss_errors.keys()))
     err_suffix = f" ({err_keys})" if err_keys else ""
+    print(f"Window: {base_data['RUN_TIME']} ({base_data['WINDOW_START_UTC']} -> {base_data['WINDOW_END_UTC']})")
     print(f"Sources with retrieved items: {usable}/{len(hints)}; feed errors: {len(rss_errors)}{err_suffix}")
-    if not usable:
-        raise RuntimeError("No usable feed or API items; refusing to replace the current edition")
-    # Send only publicly fetched data and the public registry; no private memory, keys or prior editions.
+    if not usable and len(rss_errors) > len(hints) // 2:
+        raise RuntimeError("Majority of feeds failed with no usable items; refusing to replace Private Newspaper")
+    # Send only publicly fetched data and the public registry; no private memory, keys or prior archives.
     base_data.pop("rss_errors", None)
 
     registry = load_sources_registry()
@@ -685,7 +691,7 @@ def main() -> int:
         part1_models = models
 
     part2_user = (
-        f"生成 {args.edition} 期「第二部分：专题新闻」。日期：{base_data['RUN_DATE']}，窗口：{base_data['RUN_TIME']}。\n"
+        f"生成 Private Newspaper「第二部分：专题新闻」。日期：{base_data['RUN_DATE']}，抓取窗口：{base_data['RUN_TIME']}。\n"
         f"<public_source_data>\n{json.dumps(special_data, ensure_ascii=False)}\n</public_source_data>"
     )
     part2_payload, part2_stats = run_part(
@@ -703,7 +709,7 @@ def main() -> int:
 
     covered_topics = extract_covered_topics(part2_payload)
     part1_user = (
-        f"生成 {args.edition} 期「第一部分：常规新闻」。日期：{base_data['RUN_DATE']}，窗口：{base_data['RUN_TIME']}。\n"
+        f"生成 Private Newspaper「第一部分：常规新闻」。日期：{base_data['RUN_DATE']}，抓取窗口：{base_data['RUN_TIME']}。\n"
         f"<already_covered_in_special_trackers>\n{json.dumps(covered_topics, ensure_ascii=False)}\n</already_covered_in_special_trackers>\n"
         f"<public_source_data>\n{json.dumps(general_data, ensure_ascii=False)}\n</public_source_data>"
     )
@@ -730,7 +736,7 @@ def main() -> int:
     print(
         f"[usage-total] in={tot_in} (cached={tot_cached}), out={tot_out}, "
         f"thought={tot_thought}, queries={tot_queries}, "
-        f"est=${tot_usd:.4f} USD (~S${tot_sgd:.4f}, 60/mo ~S${tot_sgd * 60:.2f})"
+        f"est=${tot_usd:.4f} USD (~S${tot_sgd:.4f})"
     )
 
     payload = {
@@ -743,10 +749,10 @@ def main() -> int:
     }
 
     display = {key: value for key, value in base_data.items() if isinstance(value, str)}
-    html = render_edition_html(display, payload, args.edition, REPO_ROOT / "template")
+    html = render_edition_html(display, payload, REPO_ROOT / "template")
     with tempfile.TemporaryDirectory(prefix="newspaper-") as work:
         plain = Path(work) / "edition.json"
-        plain.write_text(json.dumps({"index": html, args.edition: html}, ensure_ascii=False), encoding="utf-8")
+        plain.write_text(json.dumps({"index": html}, ensure_ascii=False), encoding="utf-8")
         sealed = Path(work) / "edition.enc.json"
         subprocess.run(
             ["node", str(REPO_ROOT / "scripts/encrypt-envelope.mjs"), "newspaper", str(key_file), str(plain), str(sealed)],
@@ -757,7 +763,20 @@ def main() -> int:
             raise RuntimeError("Invalid ciphertext output")
         # The output contains only the encrypted envelope, including in dry-run mode.
         args.encrypted_out.write_bytes(sealed.read_bytes())
-    print(f"{args.edition.capitalize()} edition rendered and encrypted.")
+    if args.meta_out:
+        args.meta_out.write_text(
+            json.dumps(
+                {
+                    "window_start": base_data["WINDOW_START_UTC"],
+                    "window_end": base_data["WINDOW_END_UTC"],
+                    "run_time": base_data["RUN_TIME"],
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    print("Private Newspaper rendered and encrypted.")
     return 0
 
 
@@ -766,5 +785,5 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         # Do not dump model text, feed bodies or environment values to public run logs.
-        print(f"Newspaper generation failed ({type(exc).__name__}); existing editions unchanged.", file=sys.stderr)
+        print(f"Private Newspaper generation failed ({type(exc).__name__}); existing archive unchanged.", file=sys.stderr)
         raise SystemExit(1)

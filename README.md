@@ -1,3 +1,3 @@
-# Newspaper
+# Private Newspaper
 
-私人日报
+按需手动触发生成的加密 Private Newspaper。

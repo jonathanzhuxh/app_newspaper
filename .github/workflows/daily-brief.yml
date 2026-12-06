@@ -1,7 +1,7 @@
-name: Deploy Daily Brief to GitHub Pages
+name: Deploy Private Newspaper Pages
 
 # 仅在阅读器前端或本 workflow 变更时重新部署 GitHub Pages；
-# 日报内容更新（editions.enc.json / sources.json）由阅读器直接从 main 分支拉取，无需重复部署 Pages。
+# Private Newspaper 内容更新（editions.enc.json / sources.json）由阅读器直接从 main 分支拉取，无需重复部署 Pages。
 on:
   push:
     branches:
@@ -40,8 +40,6 @@ jobs:
         run: |
           mkdir -p _site
           sed 's|__PRIVATE_ROUTE__|newspaper|g' private-entry.html > _site/index.html
-          sed 's|__PRIVATE_ROUTE__|newspaper-morning|g' private-entry.html > _site/morning.html
-          sed 's|__PRIVATE_ROUTE__|newspaper-evening|g' private-entry.html > _site/evening.html
           cp .nojekyll _site/
           mkdir -p _site/site
           cp site/reader.js site/newspaper.css _site/site/

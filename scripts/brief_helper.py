@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Lightweight local helper for Morning / Evening Newspaper (Unified Template + Dynamic sources.json):
-1) `base`: reads `sources.json`, fetches SGT time, NEA weather, Frankfurter FX,
-   and concurrent RSS/Atom/RDF/JSON hints (with summary excerpts, Launch Library 2
-   mission details, and ESPN Warriors game boxscore/injuries) across all enabled sources,
-   plus outputs enabled non-RSS (web/X/IG/FB) sources for Step 2.
+"""Lightweight helper for Private Newspaper (Unified Template + Dynamic sources.json):
+1) `base`: reads git history of `editions.enc.json` to fix the capture window to
+   [last published timestamp, trigger timestamp], fetches SGT time, NEA weather,
+   Frankfurter FX, and concurrent RSS/Atom/RDF/JSON hints across enabled sources,
+   plus outputs enabled non-RSS (web/X/IG/FB) sources.
 2) `publish`: renders unified edition-template.html, updates local index.html &
-   memory-log.md, bundles editions into encrypted editions.enc.json,
+   memory-log.md, bundles into encrypted editions.enc.json with generated=<UTC>,
    git-pushes to main, and optionally sends a completion email via SMTP.
 3) `test-email`: verifies local SMTP notification config (.notify.json or env).
 """
@@ -16,6 +16,7 @@ import argparse
 import concurrent.futures
 import html
 import json
+import math
 import os
 import platform
 import re
@@ -279,14 +280,21 @@ def _parse_feed_with_stats(
     max_age_hours: int | None = None,
     filter_keywords: list[str] | None = None,
     now_utc: datetime | None = None,
+    since_utc: datetime | None = None,
+    until_utc: datetime | None = None,
 ) -> tuple[list[str], int]:
-    """Parse RSS 2.0, Atom 1.0, or RSS 1.0 (RDF) with optional age and keyword filtering."""
+    """Parse RSS 2.0, Atom 1.0, or RSS 1.0 (RDF) with optional window and keyword filtering."""
     root = ET.fromstring(xml_text)
     root_tag = root.tag.rsplit("}", 1)[-1].lower()
     if root_tag not in ("rss", "feed", "rdf"):
         raise ValueError(f"unsupported XML root <{root_tag}>")
-    ref_now = now_utc or datetime.now(timezone.utc)
-    max_delta = timedelta(hours=max_age_hours) if max_age_hours is not None and max_age_hours > 0 else None
+    ref_until = (until_utc or now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    eff_since = (
+        since_utc.astimezone(timezone.utc)
+        if since_utc is not None
+        else (ref_until - timedelta(hours=max_age_hours) if max_age_hours is not None and max_age_hours > 0 else None)
+    )
+    max_future = ref_until + timedelta(minutes=10)
     kw_lower = [k.strip().lower() for k in (filter_keywords or []) if k and k.strip()]
 
     candidates: list[tuple[str, str, str, str, str]] = []
@@ -349,9 +357,9 @@ def _parse_feed_with_stats(
         if not (title and link):
             continue
         raw_count += 1
-        if max_delta is not None:
+        if eff_since is not None:
             dt = parse_entry_datetime(pub)
-            if dt is not None and (ref_now - dt) > max_delta:
+            if dt is not None and (dt < eff_since or dt > max_future):
                 continue
         summary = clean_summary_text(raw_desc)
         if kw_lower:
@@ -369,6 +377,8 @@ def parse_feed_entries(
     limit: int = 5,
     max_age_hours: int | None = None,
     filter_keywords: list[str] | None = None,
+    since_utc: datetime | None = None,
+    until_utc: datetime | None = None,
 ) -> list[str]:
     """Parse RSS 2.0, Atom 1.0, or RSS 1.0 (RDF) into 'title (date) — summary | link' lines."""
     items, _ = _parse_feed_with_stats(
@@ -376,24 +386,46 @@ def parse_feed_entries(
         limit=limit,
         max_age_hours=max_age_hours,
         filter_keywords=filter_keywords,
+        since_utc=since_utc,
+        until_utc=until_utc,
     )
     return items
 
 
+def adjust_gnews_when_url(url: str, since_utc: datetime | None, until_utc: datetime | None) -> str:
+    if (
+        since_utc is not None
+        and until_utc is not None
+        and "news.google.com/rss/search" in url
+        and re.search(r"when:\d+[hd]", url)
+    ):
+        span_hours = max(1.0, (until_utc - since_utc).total_seconds() / 3600.0)
+        req_hours = max(2, math.ceil(span_hours) + 1)
+        token = f"when:{req_hours}h" if req_hours <= 48 else f"when:{math.ceil(req_hours / 24)}d"
+        return re.sub(r"when:\d+[hd]", token, url)
+    return url
+
+
 def fetch_single_xml_feed(
     spec: tuple[str, str, int, str | None] | tuple[str, str, int, str | None, int | None, list[str] | None],
+    since_utc: datetime | None = None,
+    until_utc: datetime | None = None,
 ) -> tuple[str, list[str], str | None]:
     if len(spec) == 4:
         key, url, limit, fallback = spec
         max_age_hours, filter_keywords = None, None
     else:
         key, url, limit, fallback, max_age_hours, filter_keywords = spec
+    url = adjust_gnews_when_url(url, since_utc, until_utc)
+    fallback = adjust_gnews_when_url(fallback, since_utc, until_utc) if fallback else None
     try:
         entries, _ = _parse_feed_with_stats(
             http_get_text(url, timeout=12),
             limit=limit,
             max_age_hours=max_age_hours,
             filter_keywords=filter_keywords,
+            since_utc=since_utc,
+            until_utc=until_utc,
         )
         return key, entries, None
     except Exception as exc:
@@ -404,6 +436,8 @@ def fetch_single_xml_feed(
                     limit=limit,
                     max_age_hours=max_age_hours,
                     filter_keywords=filter_keywords,
+                    since_utc=since_utc,
+                    until_utc=until_utc,
                 )
                 return key, entries, f"used fallback ({fallback}) after primary error: {exc}"
             except Exception as fb_exc:
@@ -411,13 +445,24 @@ def fetch_single_xml_feed(
         return key, [], str(exc)
 
 
-def fetch_launch_library(url: str, key: str) -> tuple[str, list[str], str | None]:
+def fetch_launch_library(
+    url: str,
+    key: str,
+    since_utc: datetime | None = None,
+    until_utc: datetime | None = None,
+) -> tuple[str, list[str], str | None]:
     try:
         ll = http_get_json(url, timeout=12)
         out: list[str] = []
+        eff_since = since_utc.astimezone(timezone.utc) if since_utc is not None else None
+        max_future = (until_utc.astimezone(timezone.utc) + timedelta(minutes=10)) if until_utc is not None else None
         for r in ll.get("results", []):
             name = r.get("name", "")
             net = r.get("net", "")
+            if key == "spacex_previous_launches" and eff_since is not None:
+                net_dt = parse_entry_datetime(net)
+                if net_dt is not None and (net_dt < eff_since or (max_future is not None and net_dt > max_future)):
+                    continue
             status = (r.get("status") or {}).get("abbrev", "")
             lsp = ((r.get("launch_service_provider") or {}).get("name") or "").strip()
             rocket_cfg = (r.get("rocket") or {}).get("configuration") or {}
@@ -459,9 +504,31 @@ def fetch_launch_library(url: str, key: str) -> tuple[str, list[str], str | None
         return key, [], str(exc)
 
 
-def fetch_espn_warriors(team_url: str) -> tuple[str, list[str], str | None]:
-    """Fetch Warriors record, latest completed game (+ box score/injuries), and next scheduled game."""
+def _append_gsw_injuries(out: list[str], summary_data: dict) -> None:
+    for inj_team in summary_data.get("injuries") or []:
+        t_abbr = ((inj_team.get("team") or {}).get("abbreviation") or "").upper()
+        if t_abbr not in ("GS", "GSW"):
+            continue
+        inj_list = []
+        for item in (inj_team.get("injuries") or [])[:8]:
+            p_name = (item.get("athlete") or {}).get("displayName") or ""
+            st = item.get("status") or ""
+            detail = clean_summary_text(item.get("shortComment") or (item.get("details") or {}).get("type") or "", 100)
+            if p_name:
+                inj_list.append(f"{p_name}: {st}" + (f" ({detail})" if detail else ""))
+        if inj_list:
+            out.append("Injuries GSW: " + "; ".join(inj_list))
+
+
+def fetch_espn_warriors(
+    team_url: str,
+    since_utc: datetime | None = None,
+    until_utc: datetime | None = None,
+) -> tuple[str, list[str], str | None]:
+    """Fetch Warriors record, window-scoped completed game (+ box score/injuries), and next scheduled game."""
     out: list[str] = []
+    eff_since = since_utc.astimezone(timezone.utc) if since_utc is not None else None
+    max_future = (until_utc.astimezone(timezone.utc) + timedelta(minutes=10)) if until_utc is not None else None
     try:
         team_data = http_get_json(team_url, timeout=12)
         team = team_data.get("team", {})
@@ -473,8 +540,8 @@ def fetch_espn_warriors(team_url: str) -> tuple[str, list[str], str | None]:
 
         sched_url = team_url.rstrip("/") + "/schedule"
         sched = http_get_json(sched_url, timeout=12)
-        completed: list[tuple[str, str]] = []
-        upcoming: list[str] = []
+        completed: list[tuple[str, str, str]] = []
+        upcoming: list[tuple[str, str]] = []
         for ev in sched.get("events", []):
             comps = ev.get("competitions") or []
             if not comps:
@@ -491,85 +558,89 @@ def fetch_espn_warriors(team_url: str) -> tuple[str, list[str], str | None]:
                     sc = (c.get("score") or {}).get("displayValue", "")
                     wl = "W" if c.get("winner") else "L"
                     scores.append(f"{abbr} {sc}({wl})")
-                completed.append((ev_id, f"Last: {short_name} ({date_str}) | {' vs '.join(scores)}"))
+                completed.append((ev_id, f"Last: {short_name} ({date_str}) | {' vs '.join(scores)}", date_str))
             else:
-                upcoming.append(f"Next: {short_name} ({date_str})")
+                upcoming.append((ev_id, f"Next: {short_name} ({date_str})"))
+
+        got_injuries = False
         if completed:
-            last_event_id, last_line = completed[-1]
-            out.append(last_line)
-            if last_event_id:
-                try:
-                    box_url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={last_event_id}"
-                    summary_data = http_get_json(box_url, timeout=12)
-                    out.append(f"BoxScore URL: https://www.espn.com/nba/boxscore/_/gameId/{last_event_id}")
+            last_event_id, last_line, last_date_str = completed[-1]
+            game_dt = parse_entry_datetime(last_date_str)
+            in_window = True if (eff_since is None or game_dt is None) else game_dt >= (eff_since - timedelta(hours=4))
+            if in_window:
+                out.append(last_line)
+                if last_event_id:
+                    try:
+                        box_url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={last_event_id}"
+                        summary_data = http_get_json(box_url, timeout=12)
+                        out.append(f"BoxScore URL: https://www.espn.com/nba/boxscore/_/gameId/{last_event_id}")
 
-                    hdr_comps = (summary_data.get("header") or {}).get("competitions") or []
-                    if hdr_comps:
-                        q_parts = []
-                        for c in hdr_comps[0].get("competitors", []):
-                            abbr = (c.get("team") or {}).get("abbreviation", "")
-                            total_sc = c.get("score", "")
-                            ls = "-".join(str(x.get("displayValue", "")) for x in c.get("linescores") or [])
-                            if ls:
-                                q_parts.append(f"{abbr} {ls} ({total_sc})")
-                        if q_parts:
-                            out.append(f"Linescore: {' | '.join(q_parts)}")
+                        hdr_comps = (summary_data.get("header") or {}).get("competitions") or []
+                        if hdr_comps:
+                            q_parts = []
+                            for c in hdr_comps[0].get("competitors", []):
+                                abbr = (c.get("team") or {}).get("abbreviation", "")
+                                total_sc = c.get("score", "")
+                                ls = "-".join(str(x.get("displayValue", "")) for x in c.get("linescores") or [])
+                                if ls:
+                                    q_parts.append(f"{abbr} {ls} ({total_sc})")
+                            if q_parts:
+                                out.append(f"Linescore: {' | '.join(q_parts)}")
 
-                    for team_block in (summary_data.get("boxscore") or {}).get("players", []):
-                        t_info = team_block.get("team") or {}
-                        abbr = (t_info.get("abbreviation") or "").upper()
-                        if abbr not in ("GS", "GSW") and "warriors" not in (t_info.get("displayName") or "").lower():
-                            continue
-                        stat_groups = team_block.get("statistics") or []
-                        if not stat_groups:
-                            continue
-                        sg = stat_groups[0]
-                        labels = [str(x).upper() for x in (sg.get("labels") or sg.get("names") or [])]
-                        idx_map = {lbl: idx for idx, lbl in enumerate(labels)}
-                        want_cols = ("MIN", "PTS", "REB", "AST", "FG", "3PT", "+/-")
-                        for ath in sg.get("athletes") or []:
-                            name = (ath.get("athlete") or {}).get("displayName") or ""
-                            stats = ath.get("stats") or []
-                            if not name:
+                        for team_block in (summary_data.get("boxscore") or {}).get("players", []):
+                            t_info = team_block.get("team") or {}
+                            abbr = (t_info.get("abbreviation") or "").upper()
+                            if abbr not in ("GS", "GSW") and "warriors" not in (t_info.get("displayName") or "").lower():
                                 continue
-                            if not stats:
-                                reason = (ath.get("reason") or "DNP").strip()
-                                out.append(f"BoxScore GSW: {name} ({reason})")
+                            stat_groups = team_block.get("statistics") or []
+                            if not stat_groups:
                                 continue
-                            role = "Starter" if ath.get("starter") else "Bench"
-                            vals = []
-                            for col in want_cols:
-                                ci = idx_map.get(col)
-                                if ci is not None and ci < len(stats):
-                                    vals.append(f"{col}={stats[ci]}")
-                            out.append(f"BoxScore GSW: {name} ({role}) {' '.join(vals)}")
-                        totals = sg.get("totals") or []
-                        if totals:
-                            t_vals = [f"{col}={totals[idx_map[col]]}" for col in want_cols if col in idx_map and idx_map[col] < len(totals)]
-                            if t_vals:
-                                out.append(f"BoxScore GSW Totals: {' '.join(t_vals)}")
+                            sg = stat_groups[0]
+                            labels = [str(x).upper() for x in (sg.get("labels") or sg.get("names") or [])]
+                            idx_map = {lbl: idx for idx, lbl in enumerate(labels)}
+                            want_cols = ("MIN", "PTS", "REB", "AST", "FG", "3PT", "+/-")
+                            for ath in sg.get("athletes") or []:
+                                name = (ath.get("athlete") or {}).get("displayName") or ""
+                                stats = ath.get("stats") or []
+                                if not name:
+                                    continue
+                                if not stats:
+                                    reason = (ath.get("reason") or "DNP").strip()
+                                    out.append(f"BoxScore GSW: {name} ({reason})")
+                                    continue
+                                role = "Starter" if ath.get("starter") else "Bench"
+                                vals = []
+                                for col in want_cols:
+                                    ci = idx_map.get(col)
+                                    if ci is not None and ci < len(stats):
+                                        vals.append(f"{col}={stats[ci]}")
+                                out.append(f"BoxScore GSW: {name} ({role}) {' '.join(vals)}")
+                            totals = sg.get("totals") or []
+                            if totals:
+                                t_vals = [f"{col}={totals[idx_map[col]]}" for col in want_cols if col in idx_map and idx_map[col] < len(totals)]
+                                if t_vals:
+                                    out.append(f"BoxScore GSW Totals: {' '.join(t_vals)}")
 
-                    article = summary_data.get("article") or {}
-                    headline = clean_summary_text(article.get("headline") or "", 140)
-                    story = clean_summary_text(article.get("story") or article.get("description") or "", 260)
-                    if headline or story:
-                        out.append(f"Recap: {headline} — {story}".strip(" —"))
+                        article = summary_data.get("article") or {}
+                        headline = clean_summary_text(article.get("headline") or "", 140)
+                        story = clean_summary_text(article.get("story") or article.get("description") or "", 260)
+                        if headline or story:
+                            out.append(f"Recap: {headline} — {story}".strip(" —"))
 
-                    for inj_team in summary_data.get("injuries") or []:
-                        t_abbr = ((inj_team.get("team") or {}).get("abbreviation") or "").upper()
-                        if t_abbr not in ("GS", "GSW"):
-                            continue
-                        inj_list = []
-                        for item in (inj_team.get("injuries") or [])[:8]:
-                            p_name = (item.get("athlete") or {}).get("displayName") or ""
-                            st = item.get("status") or ""
-                            detail = clean_summary_text(item.get("shortComment") or (item.get("details") or {}).get("type") or "", 100)
-                            if p_name:
-                                inj_list.append(f"{p_name}: {st}" + (f" ({detail})" if detail else ""))
-                        if inj_list:
-                            out.append("Injuries GSW: " + "; ".join(inj_list))
-                except Exception as exc:
-                    print(f"[warn] gsw_espn_summary boxscore: {exc}", file=sys.stderr)
+                        _append_gsw_injuries(out, summary_data)
+                        got_injuries = True
+                    except Exception as exc:
+                        print(f"[warn] gsw_espn_summary boxscore: {exc}", file=sys.stderr)
+            else:
+                out.append(f"No completed Warriors game in this window (latest prior: {last_line})")
+
+        if not got_injuries and upcoming and upcoming[0][0]:
+            try:
+                next_url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={upcoming[0][0]}"
+                _append_gsw_injuries(out, http_get_json(next_url, timeout=12))
+            except Exception:
+                pass
+
         try:
             news_data: dict = {}
             for news_url in (
@@ -586,6 +657,10 @@ def fetch_espn_warriors(team_url: str) -> tuple[str, list[str], str | None]:
             for art in (news_data.get("articles") or [])[:5]:
                 hl = clean_summary_text(art.get("headline") or "", 140)
                 pub = str(art.get("published") or "").strip()
+                if eff_since is not None:
+                    pub_dt = parse_entry_datetime(pub)
+                    if pub_dt is not None and (pub_dt < eff_since or (max_future is not None and pub_dt > max_future)):
+                        continue
                 desc = clean_summary_text(art.get("description") or "", 180)
                 web_href = (((art.get("links") or {}).get("web") or {}).get("href") or "").strip()
                 if hl:
@@ -598,7 +673,7 @@ def fetch_espn_warriors(team_url: str) -> tuple[str, list[str], str | None]:
         except Exception as exc:
             print(f"[warn] gsw_espn_summary news: {exc}", file=sys.stderr)
         if upcoming:
-            out.append(upcoming[0])
+            out.append(upcoming[0][1])
         return "gsw_espn_summary", out, None
     except Exception as exc:
         return "gsw_espn_summary", out, str(exc)
@@ -606,13 +681,11 @@ def fetch_espn_warriors(team_url: str) -> tuple[str, list[str], str | None]:
 
 def fetch_sources_from_registry(
     sources_path: Path | None = None,
+    since_utc: datetime | None = None,
+    until_utc: datetime | None = None,
 ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, list[dict]]]:
     """Fetch all enabled RSS/API entries from sources.json and collect enabled manual sources."""
     reg = load_sources_registry(sources_path)
-    section_parts = {
-        str(sec.get("id") or "").strip(): str(sec.get("part") or "general").strip()
-        for sec in reg.get("sections", [])
-    }
     sources = reg.get("sources", [])
 
     xml_specs: list[tuple[str, str, int, str | None, int | None, list[str] | None]] = []
@@ -631,9 +704,11 @@ def fetch_sources_from_registry(
         if kind == "rss":
             limit = min(30, max(1, int(src.get("limit") or 5)))
             fb = str(src.get("fallback_url") or "").strip() or None
-            default_hours = 168 if section_parts.get(sec) == "special" else 48
-            raw_age = src.get("max_age_hours")
-            max_age_hours = int(raw_age) if raw_age is not None else default_hours
+            if since_utc is not None:
+                max_age_hours = None
+            else:
+                raw_age = src.get("max_age_hours")
+                max_age_hours = int(raw_age) if raw_age is not None else 24
             filter_keywords = [
                 str(k).strip() for k in (src.get("filter_keywords") or []) if str(k).strip()
             ] or None
@@ -656,7 +731,7 @@ def fetch_sources_from_registry(
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         futures: list[concurrent.futures.Future] = [
-            pool.submit(fetch_single_xml_feed, spec) for spec in xml_specs
+            pool.submit(fetch_single_xml_feed, spec, since_utc, until_utc) for spec in xml_specs
         ]
         for api in api_entries:
             sid = str(api["id"])
@@ -665,9 +740,9 @@ def fetch_sources_from_registry(
                 out_key = "upcoming_launches" if sid == "ll2_upcoming" else (
                     "spacex_previous_launches" if sid == "ll2_spacex_prev" else sid
                 )
-                futures.append(pool.submit(fetch_launch_library, url, out_key))
+                futures.append(pool.submit(fetch_launch_library, url, out_key, since_utc, until_utc))
             elif "site.api.espn.com" in url:
-                futures.append(pool.submit(fetch_espn_warriors, url))
+                futures.append(pool.submit(fetch_espn_warriors, url, since_utc, until_utc))
 
         for fut in futures:
             key, items, err = fut.result()
@@ -679,40 +754,70 @@ def fetch_sources_from_registry(
     return hints, errors, manual_by_section
 
 
-def build_edition_meta(edition_arg: str) -> dict:
-    now_sgt = datetime.now(SGT)
-    edition = edition_arg if edition_arg in ("morning", "evening") else ("morning" if now_sgt.hour < 14 else "evening")
+def get_last_generated_utc(repo_root: Path | None = None) -> datetime | None:
+    """Return UTC timestamp of the last published Private Newspaper from git history."""
+    root = repo_root or REPO_ROOT
+    try:
+        proc = subprocess.run(
+            ["git", "log", "-1", "--format=%s%n%cI", "--", "editions.enc.json"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    lines = proc.stdout.splitlines()
+    if lines:
+        m = re.search(
+            r"\bgenerated=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2}))",
+            lines[0],
+        )
+        if m:
+            dt = parse_entry_datetime(m.group(1))
+            if dt is not None:
+                return dt
+    if len(lines) >= 2 and lines[1].strip():
+        return parse_entry_datetime(lines[1].strip())
+    return None
+
+
+def build_edition_meta(since_utc: datetime | None = None, now_utc: datetime | None = None) -> dict:
+    until_utc = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+    if since_utc is None:
+        since_utc = get_last_generated_utc() or (until_utc - timedelta(hours=24))
+    since_utc = since_utc.astimezone(timezone.utc).replace(microsecond=0)
+    if since_utc >= until_utc:
+        since_utc = until_utc - timedelta(minutes=1)
+
+    since_sgt = since_utc.astimezone(SGT)
+    now_sgt = until_utc.astimezone(SGT)
     weekday = WEEKDAYS_ZH[now_sgt.weekday()]
     run_date = f"{now_sgt.year}年{now_sgt.month}月{now_sgt.day}日（{weekday}）"
+    fmt = "%Y-%m-%d %H:%M" if since_sgt.year != now_sgt.year else "%m-%d %H:%M"
+    run_time = f"{since_sgt.strftime(fmt)} – {now_sgt.strftime(fmt)} SGT"
     generated_time = now_sgt.strftime("%Y-%m-%d %H:%M SGT")
 
-    if edition == "morning":
-        yesterday = now_sgt - timedelta(days=1)
-        run_time = f"{yesterday.strftime('%m-%d')} 20:00 – {now_sgt.strftime('%m-%d')} 08:00 SGT"
-        edition_meta = {
-            "EDITION_KICKER": "MORNING EDITION · 08:00 SGT",
-            "EDITION_TITLE": "Morning Newspaper",
-        }
-    else:
-        run_time = f"{now_sgt.strftime('%m-%d')} 08:00 – {now_sgt.strftime('%m-%d')} 20:00 SGT"
-        edition_meta = {
-            "EDITION_KICKER": "EVENING EDITION · 20:00 SGT",
-            "EDITION_TITLE": "Evening Newspaper",
-        }
-
     return {
-        "edition": edition,
         "now_sgt": now_sgt,
+        "since_utc": since_utc,
+        "until_utc": until_utc,
+        "WINDOW_START_UTC": since_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "WINDOW_END_UTC": until_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "RUN_DATE": run_date,
         "RUN_TIME": run_time,
         "GENERATED_TIME": generated_time,
-        **edition_meta,
+        "EDITION_KICKER": "DIGITAL EDITION · SGT",
+        "EDITION_TITLE": "Private Newspaper",
     }
 
 
-def build_base(edition_arg: str) -> dict:
+def build_base(since_utc: datetime | None = None, now_utc: datetime | None = None) -> dict:
     return {
-        **build_edition_meta(edition_arg),
+        **build_edition_meta(since_utc=since_utc, now_utc=now_utc),
         **fetch_weather(),
         **fetch_fx(),
     }
@@ -810,7 +915,6 @@ def load_notify_config() -> dict[str, str]:
 
 
 def send_email_notification(
-    edition: str,
     run_date: str,
     run_time: str,
     generated_time: str,
@@ -831,14 +935,13 @@ def send_email_notification(
     notify_to = cfg.get("notify_to", smtp_user).strip()
     site_url = cfg.get("site_url", "https://jonathanzhuxh.github.io/app_newspaper/").strip()
 
-    ed_zh = "早报" if edition == "morning" else "晚报"
     msg = EmailMessage()
-    msg["Subject"] = f"[Newspaper] {run_date} {ed_zh}已生成"
+    msg["Subject"] = f"[Private Newspaper] {run_date} 已生成"
     msg["From"] = smtp_user
     msg["To"] = notify_to
 
     lines = [
-        f"{run_date} {ed_zh}已生成并推送至 GitHub Pages。",
+        f"{run_date} Private Newspaper 已生成并推送至 GitHub Pages。",
         "",
         f"覆盖窗口：{run_time}",
         f"生成时间：{generated_time}",
@@ -893,7 +996,7 @@ def update_memory_log(memory_path: Path, header: str, summary_bullets: list[str]
 
 
 def encrypt_editions() -> None:
-    """Bundle the local plaintext editions and publish ONLY ciphertext."""
+    """Bundle the local plaintext Private Newspaper and publish ONLY ciphertext."""
     key_file = REPO_ROOT / "newspaper-key.json"
     if not key_file.exists():
         raise RuntimeError(
@@ -901,7 +1004,7 @@ def encrypt_editions() -> None:
             "and put it in the repo root; refusing to publish plaintext."
         )
     bundle: dict = {}
-    for name in ("index", "morning", "evening"):
+    for name in ("index",):
         path = REPO_ROOT / f"{name}.html"
         if path.exists():
             bundle[name] = path.read_text(encoding="utf-8")
@@ -926,8 +1029,8 @@ def run_git(args: list[str], use_caffeinate: bool = False) -> None:
     subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
 
-def render_edition_html(base: dict, payload: dict, edition: str, template_dir: Path) -> str:
-    replacements = {**base}
+def render_edition_html(base: dict, payload: dict, template_dir: Path) -> str:
+    replacements = {k: v for k, v in base.items() if isinstance(v, str)}
     for k in SECTION_LIST_KEYS:
         replacements[k] = "<li>本期窗口内无重大新增动态。</li>"
     replacements["SOURCES_ITEMS"] = "<li>本期无额外外部链接。</li>"
@@ -955,15 +1058,15 @@ def render_edition_html(base: dict, payload: dict, edition: str, template_dir: P
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Newspaper local helper")
+    parser = argparse.ArgumentParser(description="Private Newspaper local helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_base = sub.add_parser("base", help="Fetch weather, FX, timestamps, and RSS/API hints from sources.json")
-    p_base.add_argument("--edition", default="auto", choices=["auto", "morning", "evening"])
+    p_base.add_argument("--since", default="", help="Optional ISO-8601 UTC/offset override for window start")
     p_base.add_argument("--sources-file", default="", help="Optional custom path to sources.json")
 
     p_pub = sub.add_parser("publish", help="Render template from JSON, update memory, commit, push and notify")
-    p_pub.add_argument("--edition", default="auto", choices=["auto", "morning", "evening"])
+    p_pub.add_argument("--since", default="", help="Optional ISO-8601 UTC/offset override for window start")
     p_pub.add_argument("--json-file", required=True, help="Path to JSON file with news sections")
     p_pub.add_argument("--no-push", action="store_true", help="Render and commit locally without pushing")
     notify = p_pub.add_mutually_exclusive_group()
@@ -974,10 +1077,15 @@ def main() -> int:
 
     args = parser.parse_args()
 
+    since_override: datetime | None = None
+    if getattr(args, "since", "").strip():
+        since_override = parse_entry_datetime(args.since.strip())
+        if since_override is None:
+            raise ValueError(f"Invalid --since ISO-8601 timestamp: {args.since}")
+
     if args.cmd == "test-email":
-        base = build_edition_meta("auto")
+        base = build_edition_meta()
         send_email_notification(
-            base["edition"],
             base["RUN_DATE"],
             base["RUN_TIME"],
             base["GENERATED_TIME"],
@@ -987,10 +1095,14 @@ def main() -> int:
         return 0
 
     if args.cmd == "base":
-        base = build_base(args.edition)
+        base = build_base(since_utc=since_override)
+        since_utc = base.pop("since_utc")
+        until_utc = base.pop("until_utc")
         base.pop("now_sgt", None)
         src_path = Path(args.sources_file) if args.sources_file else None
-        hints, errors, manual_sources = fetch_sources_from_registry(src_path)
+        hints, errors, manual_sources = fetch_sources_from_registry(
+            src_path, since_utc=since_utc, until_utc=until_utc
+        )
         base["rss_hints"] = hints
         base["manual_sources"] = manual_sources
         if errors:
@@ -999,20 +1111,19 @@ def main() -> int:
         return 0
 
     if args.cmd == "publish":
-        base = build_base(args.edition)
+        base = build_base(since_utc=since_override)
         now_sgt = base.pop("now_sgt")
-        edition = base.pop("edition")
+        base.pop("since_utc", None)
+        base.pop("until_utc", None)
 
         payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
-        html = render_edition_html(base, payload, edition, REPO_ROOT / "template")
+        html = render_edition_html(base, payload, REPO_ROOT / "template")
 
-        out_file = REPO_ROOT / f"{edition}.html"
-        out_file.write_text(html, encoding="utf-8")
         (REPO_ROOT / "index.html").write_text(html, encoding="utf-8")
 
         mem_bullets = payload.get("MEMORY_SUMMARY") or []
         if isinstance(mem_bullets, list) and mem_bullets:
-            mem_header = f"{now_sgt.strftime('%Y-%m-%d')} {'早报' if edition == 'morning' else '晚报'}窗口（{base['RUN_TIME']}）"
+            mem_header = f"{now_sgt.strftime('%Y-%m-%d')} Private Newspaper（{base['RUN_TIME']}）"
             update_memory_log(
                 REPO_ROOT / "memory/memory-log.md",
                 mem_header,
@@ -1027,7 +1138,13 @@ def main() -> int:
             status.check_returncode()
         pushed = False
         if status.returncode == 1:
-            run_git(["commit", "--only", "-m", f"chore(brief): update {now_sgt.strftime('%Y-%m-%d')} {edition} newspaper", "--", "editions.enc.json"])
+            run_git(
+                [
+                    "commit", "--only", "-m",
+                    f"chore(brief): publish Private Newspaper (generated={base['WINDOW_END_UTC']})",
+                    "--", "editions.enc.json",
+                ]
+            )
             if not args.no_push:
                 run_git(["push", "origin", "main"], use_caffeinate=True)
                 pushed = True
@@ -1036,7 +1153,6 @@ def main() -> int:
 
         if args.notify and pushed:
             send_email_notification(
-                edition,
                 base["RUN_DATE"],
                 base["RUN_TIME"],
                 base["GENERATED_TIME"],
