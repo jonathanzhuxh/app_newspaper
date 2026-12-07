@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'private-newspaper-v3';
+const CACHE_NAME = 'private-newspaper-v4';
 const APP_BASE = new URL('./', self.location).pathname;
 const SHELL_URLS = [
   './',
