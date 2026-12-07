@@ -98,7 +98,7 @@ def load_sources_registry(sources_path: Path | None = None) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def http_get_text(url: str, timeout: int = 12) -> str:
+def http_get_text(url: str, timeout: int = 15) -> str:
     """Fetch URL text with urllib, falling back to curl on TLS/403 edge cases."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
@@ -279,6 +279,7 @@ def _parse_feed_with_stats(
     limit: int = 5,
     max_age_hours: int | None = None,
     filter_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
     now_utc: datetime | None = None,
     since_utc: datetime | None = None,
     until_utc: datetime | None = None,
@@ -296,6 +297,7 @@ def _parse_feed_with_stats(
     )
     max_future = ref_until + timedelta(minutes=10)
     kw_lower = [k.strip().lower() for k in (filter_keywords or []) if k and k.strip()]
+    ex_lower = [k.strip().lower() for k in (exclude_keywords or []) if k and k.strip()]
 
     candidates: list[tuple[str, str, str, str, str]] = []
     rss2 = root.findall(".//item")
@@ -362,9 +364,11 @@ def _parse_feed_with_stats(
             if dt is not None and (dt < eff_since or dt > max_future):
                 continue
         summary = clean_summary_text(raw_desc)
-        if kw_lower:
-            hay = f"{title} {summary}".lower()
-            if not any(kw in hay for kw in kw_lower):
+        if ex_lower or kw_lower:
+            hay = f"{title} {summary} {source_name} {link}".lower()
+            if ex_lower and any(ex in hay for ex in ex_lower):
+                continue
+            if kw_lower and not any(kw in hay for kw in kw_lower):
                 continue
         items.append(format_feed_line(title, pub, summary, link, source_name=source_name))
         if len(items) >= limit:
@@ -377,6 +381,7 @@ def parse_feed_entries(
     limit: int = 5,
     max_age_hours: int | None = None,
     filter_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
     since_utc: datetime | None = None,
     until_utc: datetime | None = None,
 ) -> list[str]:
@@ -386,6 +391,7 @@ def parse_feed_entries(
         limit=limit,
         max_age_hours=max_age_hours,
         filter_keywords=filter_keywords,
+        exclude_keywords=exclude_keywords,
         since_utc=since_utc,
         until_utc=until_utc,
     )
@@ -407,23 +413,31 @@ def adjust_gnews_when_url(url: str, since_utc: datetime | None, until_utc: datet
 
 
 def fetch_single_xml_feed(
-    spec: tuple[str, str, int, str | None] | tuple[str, str, int, str | None, int | None, list[str] | None],
+    spec: (
+        tuple[str, str, int, str | None]
+        | tuple[str, str, int, str | None, int | None, list[str] | None]
+        | tuple[str, str, int, str | None, int | None, list[str] | None, list[str] | None]
+    ),
     since_utc: datetime | None = None,
     until_utc: datetime | None = None,
 ) -> tuple[str, list[str], str | None]:
     if len(spec) == 4:
         key, url, limit, fallback = spec
-        max_age_hours, filter_keywords = None, None
-    else:
+        max_age_hours, filter_keywords, exclude_keywords = None, None, None
+    elif len(spec) == 6:
         key, url, limit, fallback, max_age_hours, filter_keywords = spec
+        exclude_keywords = None
+    else:
+        key, url, limit, fallback, max_age_hours, filter_keywords, exclude_keywords = spec
     url = adjust_gnews_when_url(url, since_utc, until_utc)
     fallback = adjust_gnews_when_url(fallback, since_utc, until_utc) if fallback else None
     try:
         entries, _ = _parse_feed_with_stats(
-            http_get_text(url, timeout=12),
+            http_get_text(url, timeout=15),
             limit=limit,
             max_age_hours=max_age_hours,
             filter_keywords=filter_keywords,
+            exclude_keywords=exclude_keywords,
             since_utc=since_utc,
             until_utc=until_utc,
         )
@@ -432,10 +446,11 @@ def fetch_single_xml_feed(
         if fallback:
             try:
                 entries, _ = _parse_feed_with_stats(
-                    http_get_text(fallback, timeout=12),
+                    http_get_text(fallback, timeout=15),
                     limit=limit,
                     max_age_hours=max_age_hours,
                     filter_keywords=filter_keywords,
+                    exclude_keywords=exclude_keywords,
                     since_utc=since_utc,
                     until_utc=until_utc,
                 )
@@ -686,9 +701,15 @@ def fetch_sources_from_registry(
 ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, list[dict]]]:
     """Fetch all enabled RSS/API entries from sources.json and collect enabled manual sources."""
     reg = load_sources_registry(sources_path)
+    section_excludes: dict[str, list[str]] = {}
+    for sec_cfg in reg.get("sections", []):
+        sec_id = str(sec_cfg.get("id") or "").strip()
+        ex_list = [str(k).strip() for k in (sec_cfg.get("exclude_keywords") or []) if str(k).strip()]
+        if sec_id and ex_list:
+            section_excludes[sec_id] = ex_list
     sources = reg.get("sources", [])
 
-    xml_specs: list[tuple[str, str, int, str | None, int | None, list[str] | None]] = []
+    xml_specs: list[tuple[str, str, int, str | None, int | None, list[str] | None, list[str] | None]] = []
     api_entries: list[dict] = []
     manual_by_section: dict[str, list[dict]] = {}
 
@@ -712,7 +733,11 @@ def fetch_sources_from_registry(
             filter_keywords = [
                 str(k).strip() for k in (src.get("filter_keywords") or []) if str(k).strip()
             ] or None
-            xml_specs.append((sid, url, limit, fb, max_age_hours, filter_keywords))
+            merged_ex = list(dict.fromkeys(
+                section_excludes.get(sec, [])
+                + [str(k).strip() for k in (src.get("exclude_keywords") or []) if str(k).strip()]
+            )) or None
+            xml_specs.append((sid, url, limit, fb, max_age_hours, filter_keywords, merged_ex))
         elif kind == "api":
             api_entries.append(src)
         else:

@@ -295,6 +295,14 @@ function openSourceModal(existing = null, defaultSection = '') {
             <input id="sm-f-limit" type="number" min="0" max="30" value="${esc(existing?.limit ?? 5)}">
           </label>
         </div>
+        <div class="sm-form-row">
+          <label>包含关键词（可选，逗号分隔，命中其一即保留）
+            <input id="sm-f-include" type="text" placeholder="如：google, gemini, apple" value="${esc((existing?.filter_keywords || []).join(', '))}">
+          </label>
+          <label>排除关键词（可选，逗号分隔，命中其一即丢弃）
+            <input id="sm-f-exclude" type="text" placeholder="如：israel, gaza, まとめ" value="${esc((existing?.exclude_keywords || []).join(', '))}">
+          </label>
+        </div>
         <label>备注说明（可选）
           <input id="sm-f-note" type="text" placeholder="用途或筛选规则" value="${esc(existing?.note || '')}">
         </label>
@@ -322,6 +330,9 @@ function openSourceModal(existing = null, defaultSection = '') {
     const url = backdrop.querySelector('#sm-f-url').value.trim();
     const fallback_url = backdrop.querySelector('#sm-f-fallback').value.trim();
     const limit = Math.max(0, parseInt(backdrop.querySelector('#sm-f-limit').value || '0', 10) || 0);
+    const parseKw = sel => backdrop.querySelector(sel).value.split(/[,，]+/).map(x => x.trim()).filter(Boolean);
+    const filter_keywords = parseKw('#sm-f-include');
+    const exclude_keywords = parseKw('#sm-f-exclude');
     const note = backdrop.querySelector('#sm-f-note').value.trim();
     const enabled = backdrop.querySelector('#sm-f-enabled').checked;
     const errEl = backdrop.querySelector('#sm-f-err');
@@ -340,11 +351,18 @@ function openSourceModal(existing = null, defaultSection = '') {
       return;
     }
 
+    const patch = { section, name, kind, url, fallback_url, limit, note, enabled };
     if (isEdit) {
-      Object.assign(existing, { section, name, kind, url, fallback_url, limit, note, enabled });
+      Object.assign(existing, patch);
+      if (filter_keywords.length) existing.filter_keywords = filter_keywords;
+      else delete existing.filter_keywords;
+      if (exclude_keywords.length) existing.exclude_keywords = exclude_keywords;
+      else delete existing.exclude_keywords;
     } else {
       const slug = `${kind}_${section}_${Date.now().toString(36)}`;
-      sourcesState.sources.push({ id: slug, section, name, kind, url, fallback_url, limit, note, enabled });
+      if (filter_keywords.length) patch.filter_keywords = filter_keywords;
+      if (exclude_keywords.length) patch.exclude_keywords = exclude_keywords;
+      sourcesState.sources.push({ id: slug, ...patch });
     }
     persistLocalSources();
     backdrop.remove();
@@ -434,12 +452,16 @@ async function renderSourcesManager() {
       const card = document.createElement('section');
       card.className = 'sm-group';
       const partBadge = sec.part === 'general' ? '<span class="sm-part general">常规</span>' : '<span class="sm-part special">专题</span>';
+      const secExBadge = Array.isArray(sec.exclude_keywords) && sec.exclude_keywords.length
+        ? `<span class="sm-badge mute" title="${esc(sec.exclude_keywords.join(', '))}">板块黑名单 ${sec.exclude_keywords.length}</span>`
+        : '';
       card.innerHTML = `
         <div class="sm-group-head">
           <div class="sm-group-title-wrap">
             ${partBadge}
             <h3>${esc(sec.title)}</h3>
             <span class="sm-group-sub">${esc(sec.subtitle || '')}</span>
+            ${secExBadge}
           </div>
           <button type="button" class="sm-mini-btn" data-add-sec="${esc(sec.id)}">+ 添加到本栏</button>
         </div>
@@ -455,6 +477,12 @@ async function renderSourcesManager() {
           row.className = `sm-row ${src.enabled === false ? 'disabled' : ''}`;
           const kindLabel = KIND_LABELS[src.kind] || src.kind;
           const limitTag = (src.kind === 'rss' || src.kind === 'api') && src.limit ? `<span class="sm-badge mute">Top ${src.limit}</span>` : '';
+          const incTag = Array.isArray(src.filter_keywords) && src.filter_keywords.length
+            ? `<span class="sm-badge mute" title="${esc(src.filter_keywords.join(', '))}">白名单 ${src.filter_keywords.length}</span>`
+            : '';
+          const excTag = Array.isArray(src.exclude_keywords) && src.exclude_keywords.length
+            ? `<span class="sm-badge mute" title="${esc(src.exclude_keywords.join(', '))}">黑名单 ${src.exclude_keywords.length}</span>`
+            : '';
           row.innerHTML = `
             <label class="sm-toggle" title="启用/停用">
               <input type="checkbox" data-toggle="${esc(src.id)}" ${src.enabled !== false ? 'checked' : ''}>
@@ -463,7 +491,7 @@ async function renderSourcesManager() {
               <div class="sm-row-top">
                 <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer" class="sm-name">${esc(src.name)}</a>
                 <span class="sm-badge kind-${esc(src.kind)}">${esc(kindLabel)}</span>
-                ${limitTag}
+                ${limitTag}${incTag}${excTag}
               </div>
               <div class="sm-row-meta">
                 <span class="sm-url">${esc(src.url)}</span>

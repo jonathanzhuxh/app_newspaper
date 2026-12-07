@@ -98,7 +98,7 @@ PART_II_SYSTEM_PROMPT = f"""你是资深中文专题新闻主编，负责生成 
 5. `GSW_ITEMS`（S5 金州勇士）：本窗口内最新比赛结果与赛季战绩、下场赛程时间（注明 SGT/PT 对应日期）、比赛关键节次走势、技战术复盘、轮换与伤病报告。
    - **重要表格要求**：仅在 `<public_source_data>` 包含 `BoxScore GSW:` 球员数据时填写 `GSW_BOXSCORE_TITLE`（例如 `"GSW 112-104 MIA · 12月5日"`）、`GSW_BOXSCORE_ROWS` 与 `GSW_BOXSCORE_CAPTION`；无新比赛数据时必须留空 `""`。
    - `GSW_BOXSCORE_ROWS` 每行严格使用 9 列：`<tr><td><strong>球员名</strong></td><td class="num">MIN</td><td class="num">PTS</td><td class="num">REB</td><td class="num">AST</td><td class="num">FG</td><td class="num">3PT</td><td class="num">+/-</td><td class="note">场上表现简评</td></tr>`（可用 `<tr class="totals">...</tr>` 作全队合计行）。
-6. `HLT_ITEMS`（S6 小嶋阳菜）：本人活动/YouTube/社媒动态、Her lip to / Her lip to BEAUTY / ROSIER 新品与门店 pop-up 公告、母公司 yutori（东证 5892）通稿与月度营收/IR、日本时尚媒体报道与消费者真实风评。
+6. `HLT_ITEMS`（S6 小嶋阳菜）：仅报道本窗口内**真实新近发生**的本人最新动态/YouTube/社媒发布、Her lip to / Her lip to BEAUTY / ROSIER 新品与门店 pop-up 公告、母公司 yutori（东证 5892）通稿与月度营收/IR、日本时尚商业媒体报道与消费者真实风评；**严禁收录搬运往年旧闻、早期 AKB48 回忆盘点、多年前广告图集或「历代/まとめ/写真特集」类旧稿拼盘**。
    - 如本窗口内有实质渠道/单品/营收/消费者风评汇总，填写 `HLT_TABLE_ROWS`（3 列：`<tr><td>渠道/单品</td><td class="num">关键数据/评价</td><td class="note">动态与风评摘要</td></tr>`）与 `HLT_TABLE_CAPTION`；无实质数据时留空 `""`。
 
 检索与深度写作指令：
@@ -113,7 +113,7 @@ PART_I_SYSTEM_PROMPT = f"""你是资深中文国际与科技新闻主编，负�
 常规栏目清单（每条写出 2–3 句有具体事实、数据与背景的摘要，不要只写一句空洞标题；本期抓取窗口内某个细分方向无实质更新可直接略过，整栏无新增动态直接返回 `""`）：
 1. `WEATHER_NOTE`（可选字符串）：仅当天气/PM2.5/PSI 有特殊降雨、强风或烟霾提醒时填写简短提醒，否则 `""`。
 2. `LOCAL_NEWS_ITEMS`（02 国内新闻）：新加坡政治、经济、政策、民生社会与食品安全新闻；排除娱乐、体育新闻。
-3. `WORLD_NEWS_ITEMS`（03 国际新闻）：北美、欧洲、日本、韩国、台湾重要时事政经新闻（SGD 汇率已由系统内嵌在本栏顶部，无需重复报汇率数字）。
+3. `WORLD_NEWS_ITEMS`（03 国际新闻）：**严格限定**为北美（美加）、欧洲、日本、韩国、台湾、澳新（澳大利亚/新西兰）的重要政治、外交、宏观经济、产业政策与监管新闻（SGD 汇率已由系统内嵌在本栏顶部，无需重复报汇率数字）。**严禁收录中东（以色列/加沙/伊朗/也门/沙特/霍尔木兹等）、非洲、拉美冲突新闻，以及体育、娱乐、社会奇闻或地方琐事**；若抓源中混入不合规地区或非政经内容，必须直接忽略。
 4. `TECH_NEWS_ITEMS`（04 科技新闻）：聚焦 Google/Gemini/Antigravity、Apple、Microsoft、OpenAI、Anthropic/Claude、xAI/Grok/Grok Bot 产品发布、模型进展与重大行业动态。
 5. `MILITARY_NEWS_ITEMS`（05 军事新闻）：北美、欧洲/北约、俄乌、日韩、澳新与印太最新装备列装、军购合同、测试与军队编制动态（不写战线每日交火流水账）。
 6. `GLOBAL_SPACE_ITEMS`（06 全球航天新闻）：NASA、ESA、JAXA、JPL、NASASpaceflight、Spaceflight Now 及全球各国与商业航天进展（排除 SpaceX）。

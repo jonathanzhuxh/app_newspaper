@@ -1,10 +1,10 @@
-const CACHE_NAME = 'private-newspaper-v1';
+const CACHE_NAME = 'private-newspaper-v2';
 const APP_BASE = new URL('./', self.location).pathname;
 const SHELL_ASSETS = [
   './',
   './manifest.webmanifest',
   './site/newspaper.css?v=10',
-  './site/reader.js?v=14',
+  './site/reader.js?v=15',
   './site/icon.svg',
   './site/icon-180.png',
   './site/icon-192.png',
