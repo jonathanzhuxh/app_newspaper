@@ -1,15 +1,15 @@
 'use strict';
 
-const CACHE_NAME = 'private-newspaper-v4';
+const CACHE_NAME = 'private-newspaper-v5';
 const APP_BASE = new URL('./', self.location).pathname;
 const SHELL_URLS = [
   './',
-  './manifest.webmanifest',
-  './site/icon.svg',
-  './site/icon-180.png',
-  './site/icon-192.png',
-  './site/icon-512.png',
-  './site/icon-maskable-512.png',
+  './manifest.webmanifest?v=2',
+  './site/icon.svg?v=2',
+  './site/icon-180.png?v=2',
+  './site/icon-192.png?v=2',
+  './site/icon-512.png?v=2',
+  './site/icon-maskable-512.png?v=2',
 ];
 
 self.addEventListener('install', (event) => {
