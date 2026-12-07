@@ -3,10 +3,11 @@
 1) `base`: reads git history of `editions.enc.json` to fix the capture window to
    [last published timestamp, trigger timestamp], fetches SGT time, NEA weather,
    Frankfurter FX, and concurrent RSS/Atom/RDF/JSON hints across enabled sources,
-   plus outputs enabled non-RSS (web/X/IG/FB) sources.
-2) `publish`: renders unified edition-template.html, updates local index.html &
-   memory-log.md, bundles into encrypted editions.enc.json with generated=<UTC>,
-   git-pushes to main, and optionally sends a completion email via SMTP.
+   deduplicates globally (special-first), and groups items by section.
+2) `publish`: sanitizes HTML/text payload fragments, renders unified
+   edition-template.html, updates local index.html & memory-log.md, bundles into
+   encrypted editions.enc.json with generated=<UTC>, git-pushes to main, and
+   optionally sends a completion email via SMTP.
 3) `test-email`: verifies local SMTP notification config (.notify.json or env).
 """
 
@@ -30,7 +31,9 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 SGT = ZoneInfo("Asia/Singapore")
@@ -78,6 +81,16 @@ SECTION_LIST_KEYS = [
     "GSW_ITEMS",
     "HLT_ITEMS",
 ]
+
+ALLOWED_HTML_TAGS = {"li", "strong", "em", "span", "a", "tr", "td", "th", "br"}
+HTML_PAYLOAD_FIELDS = {*SECTION_LIST_KEYS, "GSW_BOXSCORE_ROWS", "HLT_TABLE_ROWS", "SOURCES_ITEMS"}
+PLAIN_TEXT_PAYLOAD_FIELDS = {
+    "WEATHER_NOTE",
+    "GSW_BOXSCORE_TITLE",
+    "GSW_BOXSCORE_CAPTION",
+    "HLT_TABLE_CAPTION",
+}
+URL_PATTERN = re.compile(r'https?://[^\s<>"，。；）]+')
 
 XML_NS = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -779,6 +792,97 @@ def fetch_sources_from_registry(
     return hints, errors, manual_by_section
 
 
+def dedup_and_group_hints(
+    hints: dict[str, list[str]],
+    registry: dict,
+) -> tuple[dict[str, list[str]], dict[str, dict[str, list[str]]], dict[str, int]]:
+    """Deduplicate entries across feeds (special-first) and group non-empty feeds by section."""
+    sec_order = [str(sec.get("id")) for sec in registry.get("sections", []) if sec.get("id")]
+    sec_parts = {
+        str(sec.get("id")): str(sec.get("part") or "general")
+        for sec in registry.get("sections", [])
+        if sec.get("id")
+    }
+    sid_to_sec: dict[str, str] = {}
+    for src in registry.get("sources", []):
+        sid = str(src.get("id") or "").strip()
+        sec = str(src.get("section") or "").strip()
+        if sid and sec:
+            sid_to_sec[sid] = sec
+    sid_to_sec.update(
+        {
+            "upcoming_launches": "spacex",
+            "spacex_previous_launches": "spacex",
+            "gsw_espn_summary": "warriors",
+        }
+    )
+
+    ordered_keys = sorted(
+        hints.keys(),
+        key=lambda k: (0 if sec_parts.get(sid_to_sec.get(k, ""), "general") == "special" else 1),
+    )
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
+    deduped_by_key: dict[str, list[str]] = {}
+
+    for key in ordered_keys:
+        items = hints.get(key) or []
+        kept: list[str] = []
+        for item in items:
+            if not isinstance(item, str):
+                continue
+            line = item.strip()
+            if not line:
+                continue
+            url_m = URL_PATTERN.search(line)
+            url_norm = url_m.group(0).rstrip(".,;)").lower() if url_m else ""
+            head = line.split(" | http", 1)[0].split(" — ", 1)[0]
+            head = re.sub(
+                r"\s+\((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{4}-|\d{1,2}\s+\w+\s+20\d\d)[^)]*\)$",
+                "",
+                head,
+            ).strip()
+            head = re.sub(r"\s+\[[^\]]+\]$", "", head).strip()
+            head = re.sub(r"\s+-\s+[^-]+$", "", head).strip()
+            title_norm = re.sub(r"[^a-z0-9\u4e00-\u9fff\u3040-\u30ff]+", " ", head.lower()).strip()
+            if url_norm and url_norm in seen_urls:
+                continue
+            if len(title_norm) >= 12 and title_norm in seen_titles:
+                continue
+            if url_norm:
+                seen_urls.add(url_norm)
+            if len(title_norm) >= 12:
+                seen_titles.add(title_norm)
+            kept.append(line)
+        if kept:
+            deduped_by_key[key] = kept
+
+    compact_hints = {k: deduped_by_key[k] for k in hints.keys() if k in deduped_by_key}
+    hints_by_section: dict[str, dict[str, list[str]]] = {}
+    for sec in sec_order:
+        sec_map = {
+            k: v
+            for k, v in compact_hints.items()
+            if sid_to_sec.get(k) == sec
+        }
+        if sec_map:
+            hints_by_section[sec] = sec_map
+    other_map = {
+        k: v
+        for k, v in compact_hints.items()
+        if sid_to_sec.get(k) not in sec_order
+    }
+    if other_map:
+        hints_by_section["other"] = other_map
+
+    stats = {
+        "sources_total": len(hints),
+        "sources_with_items": len(compact_hints),
+        "items_total": sum(len(v) for v in compact_hints.values()),
+    }
+    return compact_hints, hints_by_section, stats
+
+
 def get_last_generated_utc(repo_root: Path | None = None) -> datetime | None:
     """Return UTC timestamp of the last published Private Newspaper from git history."""
     root = repo_root or REPO_ROOT
@@ -1054,7 +1158,118 @@ def run_git(args: list[str], use_caffeinate: bool = False) -> None:
     subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
 
+def valid_https_link(link: str) -> bool:
+    try:
+        url = urlsplit(link)
+        return (
+            url.scheme == "https"
+            and bool(url.hostname)
+            and not url.username
+            and not url.password
+            and not re.search(r"[\s\\]", link)
+        )
+    except ValueError:
+        return False
+
+
+class SafeEditionMarkup(HTMLParser):
+    """Strict HTML sanitizer for Private Newspaper edition fragments."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.stack: list[tuple[str, str]] = []
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        orig_tag = tag.lower()
+        if orig_tag in ("script", "style"):
+            self.skip_depth += 1
+            return
+        if self.skip_depth > 0 or orig_tag not in ALLOWED_HTML_TAGS:
+            return
+        attributes = {str(k).lower(): (v or "") for k, v in attrs}
+        emitted_tag = orig_tag
+        extra = ""
+        if orig_tag == "a":
+            href = attributes.get("href", "").strip()
+            if not valid_https_link(href):
+                emitted_tag = "span"
+            else:
+                extra = f' href="{html.escape(href, quote=True)}" target="_blank" rel="noopener noreferrer"'
+        elif orig_tag == "td" and attributes.get("class") in ("num", "note"):
+            extra = f' class="{attributes["class"]}"'
+        elif orig_tag == "tr" and attributes.get("class") == "totals":
+            extra = ' class="totals"'
+        elif orig_tag == "span" and attributes.get("class") == "tag-unverified":
+            extra = ' class="tag-unverified"'
+        self.parts.append(f"<{emitted_tag}{extra}>")
+        if orig_tag != "br":
+            self.stack.append((orig_tag, emitted_tag))
+
+    def handle_endtag(self, tag: str) -> None:
+        orig_tag = tag.lower()
+        if orig_tag in ("script", "style") and self.skip_depth > 0:
+            self.skip_depth -= 1
+            return
+        if self.skip_depth > 0:
+            return
+        if any(o == orig_tag for o, _ in self.stack):
+            while self.stack:
+                o, emitted = self.stack.pop()
+                self.parts.append(f"</{emitted}>")
+                if o == orig_tag:
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self.skip_depth > 0:
+            return
+        self.parts.append(html.escape(data, quote=False).replace("{", "&#123;").replace("}", "&#125;"))
+
+    def finish(self) -> str:
+        self.close()
+        while self.stack:
+            _, emitted = self.stack.pop()
+            self.parts.append(f"</{emitted}>")
+        return "".join(self.parts)
+
+
+def sanitize_html_fragment(raw: str) -> str:
+    cleaner = SafeEditionMarkup()
+    cleaner.feed(raw)
+    return cleaner.finish()
+
+
+def sanitize_payload(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Payload must be a JSON object")
+    clean: dict = {}
+    for k, raw_val in payload.items():
+        if k == "MEMORY_SUMMARY":
+            if isinstance(raw_val, list):
+                clean[k] = [str(x).strip() for x in raw_val if str(x).strip()]
+            continue
+        if k not in HTML_PAYLOAD_FIELDS and k not in PLAIN_TEXT_PAYLOAD_FIELDS:
+            continue
+        if raw_val is None:
+            val = ""
+        elif isinstance(raw_val, str):
+            val = raw_val
+        elif isinstance(raw_val, list) and all(isinstance(x, str) for x in raw_val):
+            val = "\n".join(x.strip() for x in raw_val if x.strip())
+        else:
+            raise ValueError(f"Invalid payload field type for {k}: {type(raw_val).__name__}")
+        if len(val) > 60_000:
+            raise ValueError(f"Payload field {k} exceeds maximum length ({len(val)})")
+        if k in HTML_PAYLOAD_FIELDS:
+            clean[k] = sanitize_html_fragment(val)
+        else:
+            clean[k] = html.escape(val).replace("{", "&#123;").replace("}", "&#125;")
+    return clean
+
+
 def render_edition_html(base: dict, payload: dict, template_dir: Path) -> str:
+    payload = sanitize_payload(payload)
     replacements = {k: v for k, v in base.items() if isinstance(v, str)}
     for k in SECTION_LIST_KEYS:
         replacements[k] = "<li>本期窗口内无重大新增动态。</li>"
@@ -1089,10 +1304,15 @@ def main() -> int:
     p_base = sub.add_parser("base", help="Fetch weather, FX, timestamps, and RSS/API hints from sources.json")
     p_base.add_argument("--since", default="", help="Optional ISO-8601 UTC/offset override for window start")
     p_base.add_argument("--sources-file", default="", help="Optional custom path to sources.json")
+    p_base.add_argument(
+        "--include-manual",
+        action="store_true",
+        help="Include non-RSS manual social/web sources in output",
+    )
 
     p_pub = sub.add_parser("publish", help="Render template from JSON, update memory, commit, push and notify")
     p_pub.add_argument("--since", default="", help="Optional ISO-8601 UTC/offset override for window start")
-    p_pub.add_argument("--json-file", required=True, help="Path to JSON file with news sections")
+    p_pub.add_argument("--json-file", required=True, help="Path to JSON file with news sections (or '-' for stdin)")
     p_pub.add_argument("--no-push", action="store_true", help="Render and commit locally without pushing")
     notify = p_pub.add_mutually_exclusive_group()
     notify.add_argument("--notify", action="store_true", help="Opt in to a link-only email after a successful push")
@@ -1125,11 +1345,16 @@ def main() -> int:
         until_utc = base.pop("until_utc")
         base.pop("now_sgt", None)
         src_path = Path(args.sources_file) if args.sources_file else None
+        registry = load_sources_registry(src_path)
         hints, errors, manual_sources = fetch_sources_from_registry(
             src_path, since_utc=since_utc, until_utc=until_utc
         )
-        base["rss_hints"] = hints
-        base["manual_sources"] = manual_sources
+        compact_hints, hints_by_section, rss_stats = dedup_and_group_hints(hints, registry)
+        base["rss_stats"] = rss_stats
+        base["hints_by_section"] = hints_by_section
+        base["rss_hints"] = compact_hints
+        if args.include_manual:
+            base["manual_sources"] = manual_sources
         if errors:
             base["rss_errors"] = errors
         print(json.dumps(base, ensure_ascii=False, indent=2))
@@ -1141,7 +1366,8 @@ def main() -> int:
         base.pop("since_utc", None)
         base.pop("until_utc", None)
 
-        payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
+        raw_json = sys.stdin.read() if args.json_file == "-" else Path(args.json_file).read_text(encoding="utf-8")
+        payload = json.loads(raw_json)
         html = render_edition_html(base, payload, REPO_ROOT / "template")
 
         (REPO_ROOT / "index.html").write_text(html, encoding="utf-8")

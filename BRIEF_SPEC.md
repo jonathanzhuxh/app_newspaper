@@ -1,17 +1,17 @@
 # Private Newspaper 生成规范（统一模板 · 手动一键触发）
 
-本仓库内置轻量辅助脚本 `scripts/brief_helper.py` 与云端生成器 `scripts/generate_brief_gemini.py`，自动完成**上次成功生成时间戳解析、动态窗口时间计算、新加坡气象抓取、汇率与涨跌幅计算、全板块 RSS/Atom/RDF/JSON 并发抓取、统一模板渲染、去重日志更新、加密与推送，以及可选的生成完毕邮件通知**。
+本仓库内置轻量辅助脚本 `scripts/brief_helper.py`，自动完成**上次成功生成时间戳解析、动态窗口时间计算、新加坡气象抓取、汇率与涨跌幅计算、全板块 RSS/Atom/RDF/JSON 并发抓取与跨源去重分组、HTML 安全清洗、统一模板渲染、去重日志更新、公钥加密与推送，以及可选的生成完毕邮件通知**。
 
-统一品牌为 **Private Newspaper**，共用 `template/edition-template.html` 模板；不设固定定时调度，改为从 GitHub App / 网页端一键手动触发，抓取窗口固定为「**上次成功生成 Private Newspaper → 本次任务触发时刻**」。
+统一品牌为 **Private Newspaper**，共用 `template/edition-template.html` 模板；不设固定定时调度，改为由 Antigravity（手机网页版 / 桌面端）按需手动触发出报，免去 Gemini API 费用；抓取窗口固定为「**上次成功生成 Private Newspaper → 本次任务触发时刻**」。
 
 ## 一、三步极简执行流程
 
 1. **拉取最新仓库并获取基础数据**（并发抓取约 5–7 秒，无需 AI 盲扫）：
    ```bash
-   git pull --rebase origin main
+   git pull --ff-only origin main
    python3 scripts/brief_helper.py base   # 默认以上次生成 editions.enc.json 到触发时刻为窗口；可用 --since <ISO8601> 覆盖
    ```
-   脚本输出 `WINDOW_START_UTC`、`WINDOW_END_UTC`、`RUN_DATE`、`RUN_TIME`、`GENERATED_TIME`、新加坡天气与空气质量、SGD 汇率，以及覆盖全部 12 个板块的 `rss_hints`（含各板块官方 RSS/Atom/RDF 与定向 Google News RSS 的标题及摘要，按 `[上次生成时刻, 当前触发时刻]` 与关键词严格预筛并动态改写 Google News `when:` 参数；外加 Launch Library 2 发射详情与预告、ESPN 勇士战绩/赛程、球队新闻与窗口内球员 Box Score 及伤病动态）；个别源超时或回退备用源会在 `rss_errors` 中注明，不阻塞生成。
+   脚本输出 `WINDOW_START_UTC`、`WINDOW_END_UTC`、`RUN_DATE`、`RUN_TIME`、`GENERATED_TIME`、新加坡天气与空气质量、SGD 汇率、`rss_stats`、按栏目分组的 `hints_by_section` 及扁平 `rss_hints`（均已按 `[上次生成时刻, 当前触发时刻]`、关键词白/黑名单严格预筛并全局去重，动态改写 Google News `when:` 参数；外加 Launch Library 2 发射详情与预告、ESPN 勇士战绩/赛程/球队新闻与窗口内球员 Box Score 及伤病动态；传 `--include-manual` 可附带非 RSS 社媒清单）；个别源超时或回退备用源会在 `rss_errors` 中注明，不阻塞生成。
 
 2. **汇总新闻并写入 JSON 文件**（例如 `/tmp/brief_content.json`）：
    - **选稿铁律**：**每个大栏目不限制条数，但每个内容方向都不必硬凑**。某方向在当前抓取窗口内无实质更新就直接略过；整栏无更新时可留空或省略该字段（脚本会自动填「本期窗口内无重大新增动态。」），勇士与小嶋阳菜的表格同样按需渲染，无数据时不输出空表。
@@ -101,10 +101,13 @@
 
 阅读器支持在当前浏览器建立草稿并导出 `sources.json`，不会要求 GitHub 写入令牌，也不会从浏览器推送。先审核导出的公开链接，再在发布用机器更新清单，或用 `base --sources-file` 读取本机私有副本。请勿把凭据、需要登录的链接或私人订阅写入公开清单。
 
-## 六、GitHub Actions 云端一键生成
+## 六、Antigravity 一键出报（免 API Key）
 
-在仓库 Settings → Secrets and variables → Actions 新增 Secret `GEMINI_API_KEY`，并配置仓库变量 `GEMINI_MODEL`（当前 `gemini-4-hydrogen`，负责专题新闻）、`GEMINI_PART1_MODEL`（当前 `gemini-3.5-flash-lite`，负责常规新闻）与 `ENABLE_SEARCH_GROUNDING`（建议设为 `false`，完全由定点 RSS/Atom/API + Python 预筛驱动）。不要把密钥放到代码、数据源或聊天里。
+本仓库已移除 `GEMINI_API_KEY` 依赖与 `.github/workflows/generate-brief.yml` 云端 API 生成工作流，全面切换为在手机网页版或桌面端 Antigravity 中按需直接触发生成（`$0` API 费用）。
 
-工作流 `Actions → Generate Private Newspaper`（`.github/workflows/generate-brief.yml`）已移除全部定时调度，且**无需任何输入参数**——在 GitHub iOS App 或网页端点击 **Run workflow** 即可一键生成并自动加密发布到 `editions.enc.json`。
+标准工作流（已固化为 `private-newspaper` 技能）：
+1. 执行 `git pull --ff-only origin main`，再运行 `python3 scripts/brief_helper.py base` 读取上一次提交时间并并发抓取全部已启用 RSS/Atom/RDF/API 源与汇率、天气，按板块分组返回去重后的 `hints_by_section`（默认省去非自动化清单与空源）。
+2. Antigravity 按上文选稿铁律与黑/白名单过滤整理全部 12 个栏目，必要时叠加内置检索补充稀疏专题（例如无 RSS 覆盖的官方公告），写入临时 JSON 文件（不写入仓库内）。
+3. 执行 `python3 scripts/brief_helper.py publish --json-file <json_path>`，完成 HTML 安全清洗、统一模板渲染、使用公钥 `newspaper-key.json` 加密生成 `editions.enc.json`（提交信息自动附带 `generated=<UTC ISO>`）并推送到 `main`。
 
-检出时启用 `fetch-depth: 0` 以读取 `editions.enc.json` 最近一次成功发布的提交时间（优先解析提交标题中的 `generated=<UTC ISO>`，兼容历史提交时间），将抓源窗口精确锁定为「**上一次成功生成 Private Newspaper → 本次任务触发时刻**」，并自动改写 Google News RSS 的 `when:` 参数。生成分两阶段执行（先专题新闻、再常规新闻，严格执行「专题优先、常规排除」），关闭搜索时省略 `manual_sources` 清单并启用 `responseSchema` 强制 JSON 输出，在 Actions 日志打印各阶段与总计的纯数字 token 用量与预估 USD/SGD 成本；仅使用公钥 `newspaper-key.json` 加密更新 `editions.enc.json`（格式为 `{"index": html}`）。阅读器解锁后直接拉取最新 `editions.enc.json`，无需重新部署 Pages；不提交明文、不缓存私人去重记录、不发送邮件。
+阅读器打开后会直接拉取最新 `editions.enc.json`；`Deploy Private Newspaper Pages`（`.github/workflows/daily-brief.yml`）仅在静态前端文件改动时重新部署 Pages，明文 `index.html` 与 `memory/` 均不入库。
