@@ -1,13 +1,13 @@
 {
-  "id": "/app_newspaper/",
   "name": "Private Newspaper",
   "short_name": "Newspaper",
   "description": "Private Newspaper — 加密私人简报",
-  "start_url": "/app_newspaper/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#f8fafc",
-  "theme_color": "#f8fafc",
+  "theme_color": "#0f766e",
   "lang": "zh-CN",
   "icons": [
     {

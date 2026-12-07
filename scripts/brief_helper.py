@@ -1025,7 +1025,7 @@ def encrypt_editions() -> None:
     key_file = REPO_ROOT / "newspaper-key.json"
     if not key_file.exists():
         raise RuntimeError(
-            "newspaper-key.json is missing. Generate it in the private portal (档案管理 → 应用加密密钥) "
+            "newspaper-key.json is missing. Generate it in the private portal (Profile → 应用加密密钥) "
             "and put it in the repo root; refusing to publish plaintext."
         )
     bundle: dict = {}

@@ -54,9 +54,14 @@ let sourcesDirty = false;
 let filterSection = 'all';
 let filterKind = 'all';
 let filterQuery = '';
+let modalController = null;
+
+function readStore(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function writeStore(key, value) { try { localStorage.setItem(key, value); } catch {} }
+function removeStore(key) { try { localStorage.removeItem(key); } catch {} }
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  navigator.serviceWorker.register(new URL('../sw.js', import.meta.url).href).catch(() => {});
 }
 
 function esc(str) {
@@ -80,6 +85,9 @@ function fail(message) {
 function conceal() {
   clearTimeout(expiryTimer);
   controller?.abort();
+  modalController?.abort();
+  modalController = null;
+  document.getElementById('sm-modal-backdrop')?.remove();
   authorized = false;
   concealed = true;
   bar.hidden = true;
@@ -88,6 +96,8 @@ function conceal() {
   feedback.textContent = '';
   view.replaceChildren();
   bundle = null;
+  sourcesState = null;
+  sourcesDirty = false;
 }
 
 function lock() {
@@ -203,17 +213,17 @@ function renderEdition(route, partView) {
 
 /* ==================== 消息源管理 ==================== */
 
-async function loadRemoteSources() {
-  const res = await fetch(`${source}sources.json?t=${Date.now()}`, { cache: 'no-store' });
+async function loadRemoteSources(signal) {
+  const res = await fetch(`${source}sources.json?t=${Date.now()}`, { cache: 'no-store', credentials: 'omit', signal });
   if (res.ok) return await res.json();
   return { version: 1, sections: [], sources: [] };
 }
 
-async function ensureSourcesLoaded(forceRemote = false) {
+async function ensureSourcesLoaded(forceRemote = false, signal) {
   if (!forceRemote && sourcesState) return sourcesState;
   if (!forceRemote) {
     try {
-      const saved = localStorage.getItem(SOURCES_STORAGE_KEY);
+      const saved = readStore(SOURCES_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && Array.isArray(parsed.sources)) {
@@ -224,16 +234,14 @@ async function ensureSourcesLoaded(forceRemote = false) {
       }
     } catch { /* ignore broken localStorage */ }
   }
-  sourcesState = await loadRemoteSources();
+  sourcesState = await loadRemoteSources(signal);
   sourcesDirty = false;
   return sourcesState;
 }
 
 function persistLocalSources() {
   sourcesDirty = true;
-  try {
-    localStorage.setItem(SOURCES_STORAGE_KEY, JSON.stringify(sourcesState));
-  } catch { /* quota exceeded */ }
+  writeStore(SOURCES_STORAGE_KEY, JSON.stringify(sourcesState));
 }
 
 function downloadSourcesJson() {
@@ -249,6 +257,8 @@ function downloadSourcesJson() {
 }
 
 function openSourceModal(existing = null, defaultSection = '') {
+  modalController?.abort();
+  modalController = new AbortController();
   document.getElementById('sm-modal-backdrop')?.remove();
   const sections = sourcesState?.sections || [];
   const isEdit = Boolean(existing);
@@ -319,9 +329,19 @@ function openSourceModal(existing = null, defaultSection = '') {
     </div>
   `;
 
+  function closeModal() {
+    modalController?.abort();
+    modalController = null;
+    backdrop.remove();
+  }
+
   backdrop.addEventListener('click', e => {
-    if (e.target === backdrop || e.target.closest('[data-close]')) backdrop.remove();
+    if (e.target === backdrop || e.target.closest('[data-close]')) closeModal();
   });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeModal();
+  }, { signal: modalController.signal });
 
   backdrop.querySelector('#sm-f-save').addEventListener('click', () => {
     const section = backdrop.querySelector('#sm-f-section').value;
@@ -365,21 +385,23 @@ function openSourceModal(existing = null, defaultSection = '') {
       sourcesState.sources.push({ id: slug, ...patch });
     }
     persistLocalSources();
-    backdrop.remove();
-    renderSourcesManager();
+    closeModal();
+    renderSourcesManager(controller?.signal);
   });
 
   document.body.appendChild(backdrop);
   backdrop.querySelector('#sm-f-name').focus();
 }
 
-async function renderSourcesManager() {
+async function renderSourcesManager(signal) {
+  await ensureSourcesLoaded(false, signal);
+  if (signal?.aborted || concealed || !authorized) return;
+
   loading.hidden = true;
   bar.hidden = false;
   if (shell) shell.hidden = false;
   feedback.textContent = '';
 
-  await ensureSourcesLoaded();
   const sections = sourcesState.sections || [];
   const allSources = sourcesState.sources || [];
   const enabledCount = allSources.filter(s => s.enabled !== false).length;
@@ -483,13 +505,17 @@ async function renderSourcesManager() {
           const excTag = Array.isArray(src.exclude_keywords) && src.exclude_keywords.length
             ? `<span class="sm-badge mute" title="${esc(src.exclude_keywords.join(', '))}">黑名单 ${src.exclude_keywords.length}</span>`
             : '';
+          const safeUrl = safeHref(src.url);
+          const titleHtml = safeUrl
+            ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="sm-name">${esc(src.name)}</a>`
+            : `<span class="sm-name">${esc(src.name)}</span>`;
           row.innerHTML = `
             <label class="sm-toggle" title="启用/停用">
               <input type="checkbox" data-toggle="${esc(src.id)}" ${src.enabled !== false ? 'checked' : ''}>
             </label>
             <div class="sm-row-main">
               <div class="sm-row-top">
-                <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer" class="sm-name">${esc(src.name)}</a>
+                ${titleHtml}
                 <span class="sm-badge kind-${esc(src.kind)}">${esc(kindLabel)}</span>
                 ${limitTag}${incTag}${excTag}
               </div>
@@ -519,9 +545,19 @@ async function renderSourcesManager() {
 
   wrapper.querySelector('#sm-reset-btn')?.addEventListener('click', async () => {
     if (!confirm('确定放弃所有未同步的本地修改，重新载入仓库中的 sources.json？')) return;
-    localStorage.removeItem(SOURCES_STORAGE_KEY);
-    await ensureSourcesLoaded(true);
-    renderSourcesManager();
+    removeStore(SOURCES_STORAGE_KEY);
+    try {
+      await ensureSourcesLoaded(true, controller?.signal);
+      if (concealed || !authorized) return;
+      renderSourcesManager(controller?.signal);
+    } catch {
+      if (concealed) return;
+      const statusEl = wrapper.querySelector('#sm-status');
+      if (statusEl) {
+        statusEl.textContent = '无法重新载入仓库中的 sources.json，请稍后重试。';
+        statusEl.className = 'sm-status err';
+      }
+    }
   });
 
   wrapper.querySelector('#sm-filter-sec').addEventListener('change', e => {
@@ -554,7 +590,7 @@ async function renderSourcesManager() {
       if (target && confirm(`确定删除消息源「${target.name}」？`)) {
         sourcesState.sources = sourcesState.sources.filter(s => s.id !== delId);
         persistLocalSources();
-        renderSourcesManager();
+        renderSourcesManager(controller?.signal);
       }
     }
   });
@@ -566,7 +602,7 @@ async function renderSourcesManager() {
     if (target) {
       target.enabled = e.target.checked;
       persistLocalSources();
-      renderSourcesManager();
+      renderSourcesManager(controller?.signal);
     }
   });
 
@@ -590,7 +626,11 @@ async function show(route) {
   }
 
   if (activeView === 'sources') {
-    await renderSourcesManager();
+    try {
+      await renderSourcesManager(signal);
+    } catch {
+      if (!signal.aborted && !concealed) fail('暂时无法读取消息源配置，请稍后刷新。');
+    }
     return;
   }
 
@@ -629,14 +669,18 @@ async function start() {
     fail('无法识别页面路由，请从私人领域重新打开。');
     return;
   }
-  const session = await readSession();
+  let session;
   try {
+    session = await readSession();
+    if (concealed) return;
     if (!session || !await verify(session.rawKey) || session.expires <= Date.now()) {
       if (!concealed) lock();
       return;
     }
     if (concealed) return;
-    const opened = await loadArchive(session.rawKey, 'newspaper', source);
+    controller?.abort();
+    controller = new AbortController();
+    const opened = await loadArchive(session.rawKey, 'newspaper', source, { signal: controller.signal });
     if (concealed) return;
     if (opened.status !== 'ready') {
       fail(opened.status === 'missing-key'
@@ -652,6 +696,7 @@ async function start() {
     session?.rawKey.fill(0);
   }
 
+  if (concealed) return;
   if (session.expires <= Date.now()) { lock(); return; }
   authorized = true;
   sessionExpiry = session.expires;
