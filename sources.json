@@ -97,13 +97,13 @@
       "id": "punggol",
       "part": "special",
       "title": "榜鹅本地新闻",
-      "subtitle": "Punggol 议员 · 市镇会 · 社区设施"
+      "subtitle": "Punggol 议员 · 市镇会 · 社区设施（跨7期去重，无实质进展留空）"
     },
     {
       "id": "infra",
       "part": "special",
       "title": "新加坡重大工程建设",
-      "subtitle": "MRT · 大士港 · NSC · PLAB · 长岛 · PDD"
+      "subtitle": "Tuas Megaport 大士港 · MRT · NSC · PLAB · 长岛 · PDD（严格控焦）"
     },
     {
       "id": "saf",
@@ -115,19 +115,19 @@
       "id": "spacex",
       "part": "special",
       "title": "SpaceX 动态",
-      "subtitle": "Starship · 猎鹰 · 龙飞船 · Starlink"
+      "subtitle": "Starship 与 Starbase 核心进展 · 猎鹰与 Starlink 简讯"
     },
     {
       "id": "warriors",
       "part": "special",
       "title": "金州勇士",
-      "subtitle": "比分 · 战绩 · 战术复盘 · 阵容"
+      "subtitle": "赛果 · 深度媒体与球迷评论 · 阵容动态"
     },
     {
       "id": "kojima",
       "part": "special",
       "title": "小嶋阳菜",
-      "subtitle": "Her lip to · yutori · 消费风评",
+      "subtitle": "个人动态与播客 · 品牌产品简讯 · 风评变动",
       "exclude_keywords": [
         "ウォーカープラス",
         "walkerplus",
@@ -194,20 +194,20 @@
     {
       "id": "mothership_sg",
       "section": "local",
-      "name": "Mothership（Google News SG RSS）",
+      "name": "Mothership SG RSS",
       "kind": "rss",
-      "url": "https://news.google.com/rss/search?q=site:mothership.sg+when:2d&hl=en-SG&gl=SG&ceid=SG:en",
+      "url": "https://mothership.sg/feed/",
       "fallback_url": "",
       "limit": 8,
       "enabled": true,
       "note": "新加坡民生热议与社区动态（Google News 定向 RSS）"
     },
     {
-      "id": "gnews_zaobao_sg",
+      "id": "zaobao_sg",
       "section": "local",
-      "name": "联合早报新加坡（Google News RSS）",
-      "kind": "rss",
-      "url": "https://news.google.com/rss/search?q=site:zaobao.com.sg+%E6%96%B0%E5%8A%A0%E5%9D%A1+when:2d&hl=zh-CN&gl=SG&ceid=SG:zh-Hans",
+      "name": "联合早报新加坡栏目",
+      "kind": "web",
+      "url": "https://www.zaobao.com.sg/news/singapore",
       "fallback_url": "",
       "limit": 6,
       "enabled": true,
@@ -467,15 +467,21 @@
       "note": "Google Antigravity CLI 官方版本发布 Atom"
     },
     {
-      "id": "gnews_antigravity",
+      "id": "google_dev_blog",
       "section": "tech",
-      "name": "Google Antigravity 动态（Google News RSS）",
+      "name": "Google Developers Blog RSS",
       "kind": "rss",
-      "url": "https://news.google.com/rss/search?q=%22Google+Antigravity%22+OR+site:antigravity.google+when:7d&hl=en-US&gl=US&ceid=US:en",
+      "url": "https://developers.googleblog.com/feeds/posts/default",
       "fallback_url": "",
       "limit": 5,
       "enabled": true,
-      "note": "Google Antigravity 官方博客与生态动态（Google News 定向 RSS）"
+      "note": "Google Antigravity 官方博客与生态动态（Google News 定向 RSS）",
+      "filter_keywords": [
+        "Antigravity",
+        "Gemini",
+        "Agent",
+        "AI Studio"
+      ]
     },
     {
       "id": "apple_newsroom",
@@ -553,17 +559,6 @@
       "limit": 5,
       "enabled": true,
       "note": "xAI 官方新闻每日同步 RSS（含 Grok / Grok Bot 官宣）"
-    },
-    {
-      "id": "gnews_grok_bot",
-      "section": "tech",
-      "name": "Grok / Grok Bot 动态（Google News RSS）",
-      "kind": "rss",
-      "url": "https://news.google.com/rss/search?q=%22Grok+Bot%22+OR+(%22xAI%22+AND+%22Grok%22)+when:3d&hl=en-US&gl=US&ceid=US:en",
-      "fallback_url": "",
-      "limit": 6,
-      "enabled": true,
-      "note": "Grok / Grok Bot 产品与生态动态（Google News 定向 RSS）"
     },
     {
       "id": "the_verge",
@@ -864,28 +859,6 @@
       "note": "榜鹅市镇会官网（站点启用反爬验证，由 Google News SG 覆盖）"
     },
     {
-      "id": "gnews_punggol_local",
-      "section": "punggol",
-      "name": "榜鹅本地新闻（Google News SG RSS）",
-      "kind": "rss",
-      "url": "https://news.google.com/rss/search?q=%22Punggol%22+OR+%22One+Punggol%22+OR+%22Punggol+Coast%22+OR+%22Punggol+Digital+District%22+when:3d&hl=en-SG&gl=SG&ceid=SG:en",
-      "fallback_url": "",
-      "limit": 8,
-      "enabled": true,
-      "note": "榜鹅社区、交通与新设施报道（Google News SG 定向 RSS）"
-    },
-    {
-      "id": "gnews_punggol_mps",
-      "section": "punggol",
-      "name": "Punggol 议员动态（Google News SG RSS）",
-      "kind": "rss",
-      "url": "https://news.google.com/rss/search?q=(%22Gan+Kim+Yong%22+OR+%22Sun+Xueling%22+OR+%22Janil+Puthucheary%22+OR+%22Yeo+Wan+Ling%22)+Punggol+when:7d&hl=en-SG&gl=SG&ceid=SG:en",
-      "fallback_url": "",
-      "limit": 6,
-      "enabled": true,
-      "note": "Punggol GRC 四位议员公开活动与发言（Google News SG 定向 RSS）"
-    },
-    {
       "id": "fb_gan_kim_yong",
       "section": "punggol",
       "name": "颜金勇 Gan Kim Yong (Punggol North)",
@@ -1067,7 +1040,7 @@
       "name": "NASASpaceflight RSS",
       "kind": "rss",
       "url": "https://www.nasaspaceflight.com/feed/",
-      "fallback_url": "https://news.google.com/rss/search?q=site:nasaspaceflight.com+when:5d&hl=en-US&gl=US&ceid=US:en",
+      "fallback_url": "",
       "limit": 8,
       "enabled": true,
       "note": "NASASpaceflight 官网深度报道（同时分流至全球航天；403 自动回退站内 Google News RSS）"
@@ -1602,6 +1575,25 @@
       "limit": 0,
       "enabled": true,
       "note": "内衣居家线官方 IG"
+    },
+    {
+      "id": "web_psa_singapore",
+      "section": "infra",
+      "name": "PSA Singapore 新闻室（Tuas Megaport）",
+      "kind": "web",
+      "url": "https://www.singaporepsa.com/media-releases/",
+      "enabled": true,
+      "notes": "大士超级港口（Tuas Megaport）一手运营与扩建公告"
+    },
+    {
+      "id": "reddit_warriors_top",
+      "section": "warriors",
+      "name": "Reddit r/warriors 热门讨论 RSS",
+      "kind": "rss",
+      "url": "https://www.reddit.com/r/warriors/top/.rss?t=day",
+      "enabled": true,
+      "limit": 8,
+      "notes": "深度球迷与赛后舆论风向"
     }
   ]
 }

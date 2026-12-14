@@ -792,11 +792,66 @@ def fetch_sources_from_registry(
     return hints, errors, manual_by_section
 
 
+SEEN_ITEMS_FILE = REPO_ROOT / "memory/seen_items.json"
+DEDUP_WINDOW_DAYS = 7
+
+
+def load_recent_seen(path: Path = SEEN_ITEMS_FILE, days: int = DEDUP_WINDOW_DAYS) -> tuple[set[str], set[str]]:
+    """Load URLs and normalized titles published within the last `days` days."""
+    if not path.exists():
+        return set(), set()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+        urls = {u for u, ts in (raw.get("urls") or {}).items() if float(ts) >= cutoff}
+        titles = {t for t, ts in (raw.get("titles") or {}).items() if float(ts) >= cutoff}
+        return urls, titles
+    except Exception:
+        return set(), set()
+
+
+def save_recent_seen(payload: dict, path: Path = SEEN_ITEMS_FILE, days: int = DEDUP_WINDOW_DAYS) -> None:
+    """Persist published URLs and titles from this edition for 7-day cross-edition dedup."""
+    now_ts = datetime.now(timezone.utc).timestamp()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+    data = {"urls": {}, "titles": {}}
+    if path.exists():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            data["urls"] = {u: ts for u, ts in (old.get("urls") or {}).items() if float(ts) >= cutoff}
+            data["titles"] = {t: ts for t, ts in (old.get("titles") or {}).items() if float(ts) >= cutoff}
+        except Exception:
+            pass
+    for key in (*SECTION_LIST_KEYS, "SOURCES_ITEMS"):
+        text = str(payload.get(key) or "")
+        for m in URL_PATTERN.finditer(text):
+            u = m.group(0).rstrip(".,;)").lower()
+            if u:
+                data["urls"][u] = now_ts
+        for m in re.finditer(r"<strong>([^<]{6,120})</strong>", text):
+            t = re.sub(r"[^a-z0-9\u4e00-\u9fff\u3040-\u30ff]+", " ", m.group(1).lower()).strip()
+            if len(t) >= 6:
+                data["titles"][t] = now_ts
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_recent_memory_summaries(path: Path = REPO_ROOT / "memory/memory-log.md", max_editions: int = 7) -> list[str]:
+    """Return the last `max_editions` edition blocks from memory-log.md for semantic dedup."""
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8")
+    blocks = [b.strip() for b in re.split(r"(?=^## )", text, flags=re.MULTILINE) if b.strip().startswith("## ")]
+    return blocks[:max_editions]
+
+
 def dedup_and_group_hints(
     hints: dict[str, list[str]],
     registry: dict,
+    pre_seen_urls: set[str] | None = None,
+    pre_seen_titles: set[str] | None = None,
 ) -> tuple[dict[str, list[str]], dict[str, dict[str, list[str]]], dict[str, int]]:
-    """Deduplicate entries across feeds (special-first) and group non-empty feeds by section."""
+    """Deduplicate entries across feeds (special-first + 7-day history) and group non-empty feeds by section."""
     sec_order = [str(sec.get("id")) for sec in registry.get("sections", []) if sec.get("id")]
     sec_parts = {
         str(sec.get("id")): str(sec.get("part") or "general")
@@ -821,8 +876,8 @@ def dedup_and_group_hints(
         hints.keys(),
         key=lambda k: (0 if sec_parts.get(sid_to_sec.get(k, ""), "general") == "special" else 1),
     )
-    seen_urls: set[str] = set()
-    seen_titles: set[str] = set()
+    seen_urls: set[str] = set(pre_seen_urls or ())
+    seen_titles: set[str] = set(pre_seen_titles or ())
     deduped_by_key: dict[str, list[str]] = {}
 
     for key in ordered_keys:
@@ -957,35 +1012,8 @@ def build_optional_blocks(payload: dict) -> dict[str, str]:
     weather_note = str(payload.get("WEATHER_NOTE") or "").strip()
     weather_note_block = f'<div class="weather-note">{weather_note}</div>' if weather_note else ""
 
-    gsw_rows = str(payload.get("GSW_BOXSCORE_ROWS") or "").strip()
-    if gsw_rows:
-        gsw_title = str(payload.get("GSW_BOXSCORE_TITLE") or "最近一场").strip()
-        gsw_caption = str(payload.get("GSW_BOXSCORE_CAPTION") or "").strip()
-        cap_html = f'\n      <div class="table-caption">{gsw_caption}</div>' if gsw_caption else ""
-        gsw_block = (
-            f'<div class="table-wrap">\n'
-            f'        <table>\n'
-            f'          <thead>\n'
-            f'            <tr>\n'
-            f'              <th>球员（{gsw_title}）</th>\n'
-            f'              <th class="num">MIN</th>\n'
-            f'              <th class="num">PTS</th>\n'
-            f'              <th class="num">REB</th>\n'
-            f'              <th class="num">AST</th>\n'
-            f'              <th class="num">FG</th>\n'
-            f'              <th class="num">3PT</th>\n'
-            f'              <th class="num">+/-</th>\n'
-            f'              <th>场上表现与状态备注</th>\n'
-            f'            </tr>\n'
-            f'          </thead>\n'
-            f'          <tbody>\n'
-            f'            {gsw_rows}\n'
-            f'          </tbody>\n'
-            f'        </table>\n'
-            f'      </div>{cap_html}'
-        )
-    else:
-        gsw_block = ""
+    # 金州勇士板块不再渲染数据统计表，聚焦深度媒体与球迷评论
+    gsw_block = ""
 
     hlt_rows = str(payload.get("HLT_TABLE_ROWS") or "").strip()
     if hlt_rows:
@@ -1272,7 +1300,7 @@ def render_edition_html(base: dict, payload: dict, template_dir: Path) -> str:
     payload = sanitize_payload(payload)
     replacements = {k: v for k, v in base.items() if isinstance(v, str)}
     for k in SECTION_LIST_KEYS:
-        replacements[k] = "<li>本期窗口内无重大新增动态。</li>"
+        replacements[k] = "<li>今日无新增实质进展。</li>"
     replacements["SOURCES_ITEMS"] = "<li>本期无额外外部链接。</li>"
 
     for k, v in payload.items():
@@ -1349,10 +1377,16 @@ def main() -> int:
         hints, errors, manual_sources = fetch_sources_from_registry(
             src_path, since_utc=since_utc, until_utc=until_utc
         )
-        compact_hints, hints_by_section, rss_stats = dedup_and_group_hints(hints, registry)
+        pre_seen_urls, pre_seen_titles = load_recent_seen()
+        compact_hints, hints_by_section, rss_stats = dedup_and_group_hints(
+            hints, registry, pre_seen_urls=pre_seen_urls, pre_seen_titles=pre_seen_titles
+        )
         base["rss_stats"] = rss_stats
         base["hints_by_section"] = hints_by_section
         base["rss_hints"] = compact_hints
+        recent_mem = load_recent_memory_summaries()
+        if recent_mem:
+            base["recent_editions_summary"] = recent_mem
         if args.include_manual:
             base["manual_sources"] = manual_sources
         if errors:
@@ -1371,6 +1405,7 @@ def main() -> int:
         html = render_edition_html(base, payload, REPO_ROOT / "template")
 
         (REPO_ROOT / "index.html").write_text(html, encoding="utf-8")
+        save_recent_seen(payload)
 
         mem_bullets = payload.get("MEMORY_SUMMARY") or []
         if isinstance(mem_bullets, list) and mem_bullets:
