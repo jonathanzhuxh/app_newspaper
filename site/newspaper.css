@@ -895,3 +895,12 @@ body {
   .shell { display: block; padding: 0; }
   .sec { box-shadow: none; break-inside: avoid; }
 }
+
+/* Phase C: Tablet & Multi-Device Polish */
+body { overflow-x: clip; }
+@media (pointer: coarse) {
+  .sm-btn, .sm-mini-btn, .sm-icon-btn { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
