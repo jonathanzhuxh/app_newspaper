@@ -498,7 +498,7 @@ async function renderSourcesManager(signal) {
           const row = document.createElement('div');
           row.className = `sm-row ${src.enabled === false ? 'disabled' : ''}`;
           const kindLabel = KIND_LABELS[src.kind] || src.kind;
-          const limitTag = (src.kind === 'rss' || src.kind === 'api') && src.limit ? `<span class="sm-badge mute">Top ${src.limit}</span>` : '';
+          const limitTag = (src.kind === 'rss' || src.kind === 'api') && src.limit ? `<span class="sm-badge mute">Top ${Number(src.limit) || 0}</span>` : '';
           const incTag = Array.isArray(src.filter_keywords) && src.filter_keywords.length
             ? `<span class="sm-badge mute" title="${esc(src.filter_keywords.join(', '))}">白名单 ${src.filter_keywords.length}</span>`
             : '';

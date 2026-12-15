@@ -6,6 +6,7 @@
 //   node encrypt-envelope.mjs <appId> <key-config.json> <plaintext-file> <out.enc.json> [revision]
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash, webcrypto } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 
 const [appId, keyPath, plainPath, outPath, revisionArg] = process.argv.slice(2);
 const encoder = new TextEncoder();
@@ -58,9 +59,21 @@ async function main() {
     throw new Error('Invalid revision');
   }
 
+  const compressed = new Uint8Array(gzipSync(plaintext, { level: 9 }));
+  const useGzip = compressed.byteLength < plaintext.byteLength;
+  const payload = useGzip ? compressed : plaintext;
+  const encoding = useGzip ? 'gzip' : undefined;
+
   const previous = await readJson(outPath);
-  if (previous?.version === 1 && previous.keyId === keyId && previous.revision === revision) {
+  if (
+    previous?.version === 1
+    && previous.keyId === keyId
+    && previous.revision === revision
+    && previous.encoding === encoding
+  ) {
     console.log('Encrypted archive already current.');
+    compressed.fill(0);
+    plaintext.fill(0);
     return;
   }
 
@@ -76,21 +89,21 @@ async function main() {
         additionalData: encoder.encode(`${appId}/obsidian/v1/${keyId}/${revision}`),
       },
       contentKey,
-      plaintext,
+      payload,
     );
-    await writeFile(
-      outPath,
-      JSON.stringify({
-        version: 1,
-        keyId,
-        revision,
-        iv: encode(iv),
-        wrappedKey: encode(wrappedKey),
-        ciphertext: encode(ciphertext),
-      }) + '\n',
-    );
+    const out = {
+      version: 1,
+      keyId,
+      revision,
+      ...(encoding ? { encoding } : {}),
+      iv: encode(iv),
+      wrappedKey: encode(wrappedKey),
+      ciphertext: encode(ciphertext),
+    };
+    await writeFile(outPath, JSON.stringify(out) + '\n');
   } finally {
     rawKey.fill(0);
+    compressed.fill(0);
     plaintext.fill(0);
   }
 }
